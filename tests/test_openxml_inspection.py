@@ -109,6 +109,14 @@ class OpenXmlInspection(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(json.loads(proc.stdout)["issues"][0]["kind"], "invalid_xml")
 
+    def test_invalid_root_namespaces_are_visible(self):
+        result = xprobe.inspect_openxml(package({
+            "[Content_Types].xml": b"<Types/>",
+            "ppt/_rels/presentation.xml.rels": b"<Relationships/>",
+        }))
+        self.assertEqual({row["kind"] for row in result["issues"]},
+                         {"invalid_content_types_root", "invalid_relationships_root"})
+
     def test_reject_unsafe_zips_and_limits(self):
         for bad in (b"not zip", package({"evil/../content.xml": b"<xml/>"}),
                     package({"docProps/x.xml": b"<!DOCTYPE x><x/>"}),

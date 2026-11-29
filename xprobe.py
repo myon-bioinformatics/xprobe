@@ -2796,7 +2796,13 @@ def inspect_openxml(source, *, max_members=2000, max_xml_bytes=2_000_000,
                     continue
                 parts.append({"path": name, "root": root.tag,
                               "elements": sum(1 for _ in root.iter())})
+                if name == "[Content_Types].xml" and root.tag != (
+                        "{http://schemas.openxmlformats.org/package/2006/content-types}Types"):
+                    issues.append({"kind": "invalid_content_types_root", "part": name})
                 if not name.endswith(".rels"):
+                    continue
+                if root.tag != rel_ns + "Relationships":
+                    issues.append({"kind": "invalid_relationships_root", "part": name})
                     continue
                 if name == "_rels/.rels":
                     source_dir = ""
