@@ -22,6 +22,23 @@ The first [real native error corpus](tests/fixtures/native_error_sweep/README.md
 archives Dart/Kotlin/Swift observations and same-environment Python/Node results
 with source/run identities, original diagnostics and explicit unobserved cases.
 
+
+### Read-only OpenXML inspection
+
+\`xprobe.py --openxml slides.pptx\` reads a PPTX, XLSX, or DOCX archive and reports
+XML part names, root QName and element count, relationship count, and dangling
+internal relationship targets in JSON. The same standalone \`inspect_openxml(path_or_bytes)\`
+API works without Office, installation, or extraction. \`--max-bytes\` bounds each
+XML part (default 1 MB); API defaults also bound member count and total
+uncompressed ZIP size. Exit codes: 0 no findings, 1 structural findings,
+2 invalid or oversized ZIP/XML.
+
+This is **structural evidence, not Office rendering or an exhaustive OOXML
+validator**. It does not reveal document text, update a package, validate
+content-type mappings, or resolve rendered slide ordering. Ironmate owns
+OpenXML authoring/editing and domain-specific layout/editability checks;
+xprobe owns read-only inventory and general relationship checks.
+
 ## Design
 
 The canonical artifact is `xprobe.py`: copy it to `vendor/xprobe.py` without pip or supporting modules. Like `markdown` and `ascii_artist`, the artifact provides functions, `__all__`, and `__version__`; import performs no I/O. A thin guarded main delegates to existing APIs.
