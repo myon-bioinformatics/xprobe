@@ -110,9 +110,10 @@ def probe(document, targets, *, timeout=10, workers=2, cwd=None):
                       expectation_kind="process_failure" if failure is not None else "json_value", **details)
         return result
 
-    tasks = [(target, case) for target in targets for case in prepared]
+    tasks = ((target, case) for target in targets for case in prepared)
+    queue_options = {"buffersize": workers * 2} if sys.version_info >= (3, 14) else {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(execute, tasks))
+        results = list(pool.map(execute, tasks, **queue_options))
     return {"schema": "portable-io-results/1", "scope": "explicit-json-io-contracts",
             "passed": all(row["passed"] for row in results), "cases": len(cases),
             "executions": len(results), "workers": workers, "timeout_seconds": timeout,

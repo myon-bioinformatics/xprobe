@@ -146,6 +146,20 @@ def test_portability_bytes_unparsable_pyproject_and_limits(tmp_path):
             xprobe.portability_findings(tmp_path, **bad)
 
 
+@pytest.mark.parametrize(("toml", "minimum", "source"), [
+    ('[tool.example]\nrequires-python = ">=3.15"\n[project]\nrequires-python = ">=3.12"\n',
+     [3, 12], "pyproject.toml"),
+    ('project.requires-python = ">=3.13"\n', [3, 13], "pyproject.toml"),
+    ('[tool.example]\nrequires-python = ">=3.15"\n', [3, 10], "default"),
+    ('[project]\nrequires-python = ">=3.15"\nbroken =\n', [3, 10], "default"),
+])
+def test_portability_reads_project_metadata(tmp_path, toml, minimum, source):
+    (tmp_path / "pyproject.toml").write_text(toml, encoding="utf-8")
+    report = xprobe.portability_findings(tmp_path)
+    assert report["min_python"] == minimum
+    assert report["min_python_source"] == source
+
+
 # The supported runtime floor (pyproject, tests/test_fleet.py) is separate from analysis targets.
 def test_python310_analysis_target_is_not_the_runtime_floor(tmp_path):
     (tmp_path / 'example.py').write_text('import tomllib\n', encoding='utf-8')

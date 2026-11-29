@@ -77,9 +77,15 @@ def test_pool_overlaps_work_without_exceeding_budget():
             state["active"] -= 1
         return subprocess.CompletedProcess(argv, 0, options["input"], "")
 
+    cases = document()
+    cases["cases"].append({**cases["cases"][0], "name": "another"})
+    target_names = ["python", "second", "third"]
     with patch("contract_probe.subprocess.run", side_effect=process):
-        result = probe(document(), [target(), target("second"), target("third")], workers=2)
-    assert result["passed"] and result["executions"] == 3
+        result = probe(cases, [target(name) for name in target_names], workers=2)
+    assert result["passed"] and result["executions"] == 6
+    assert [(row["target"], row["name"]) for row in result["results"]] == [
+        (name, case["name"]) for name in target_names for case in cases["cases"]
+    ]
     assert state["maximum"] == 2
 
 
