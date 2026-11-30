@@ -149,7 +149,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          targets=()
+          paths=
           if [[ "$RUN_ALL" == false && "$RUNNER_OS" != Linux ]]; then
             paths="$(python - <<'PY'
           import json
@@ -169,19 +169,20 @@ jobs:
                   print(*(path.as_posix() for path in paths), sep="\n")
           PY
             )"
-            if [[ -n "$paths" ]]; then
-              mapfile -t targets <<< "$paths"
-            fi
           fi
-          coverage=(--cov=xprobe --cov-branch --cov-report=term-missing)
+          args=(--cov=xprobe --cov-branch --cov-report=term-missing --junitxml=reports/junit.xml)
           # Linux always verifies the repository-wide threshold. A partial OS
           # run measures only its selected files.
-          if (( ${#targets[@]} == 0 )); then
-            coverage+=(--cov-fail-under=90)
+          if [[ -z "$paths" ]]; then
+            args+=(--cov-fail-under=90)
+          else
+            while IFS= read -r path; do
+              args+=("$path")
+            done <<< "$paths"
           fi
           uv run --locked pytest -p scripts.xprobe_pytest \
             --xprobe-jsonl=reports/pytest-events.jsonl --xprobe-repository="$XPROBE_REPOSITORY" \
-            "${coverage[@]}" --junitxml=reports/junit.xml "${targets[@]}"
+            "${args[@]}"
       - name: Collect failure identities with the shared importer
         if: always()
         shell: bash

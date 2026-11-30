@@ -112,6 +112,7 @@ def test_stdlib_runtime_and_os_test_matrix_use_python_315():
     ("Linux", "false", '["openxml_inspection"]', [], True),
     ("macOS", "false", '["openxml_inspection","xprobe_cli"]',
      ["tests/test_openxml_inspection.py", "tests/test_xprobe_cli.py"], False),
+    ("macOS", "true", "[]", [], True),
     ("Windows", "true", '["xprobe_cli"]', [], True),
     ("Windows", "false", '["xprobe_cli","removed"]', [], True),
     ("Windows", "false", "bad JSON", [], True),
@@ -120,8 +121,12 @@ def test_ci_preserves_full_coverage_and_selects_known_os_tests(os_name, run_all,
     job = fleet.workflow_job(ROOT, "test")
     body = job.split("- name: Test with branch coverage\n", 1)[1].split("      - name:", 1)[0]
     script = dedent(body.split("        run: |\n", 1)[1])
+    # macOS ships Bash 3, which lacks mapfile.
+    shell_stubs = r"""uv() { printf '%s\n' "$@"; }
+mapfile() { return 127; }
+"""
     result = subprocess.run(
-        ["bash", "-c", r"""uv() { printf '%s\n' "$@"; }""" + "\n" + script],
+        ["bash", "-c", shell_stubs + script],
         cwd=ROOT, check=True, capture_output=True, text=True,
         env={**os.environ, "RUNNER_OS": os_name, "RUN_ALL": run_all, "SELECTED_SUITES": suites,
              "XPROBE_REPOSITORY": "example/xprobe"},
