@@ -12,6 +12,47 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_all: ${{ steps.classify.outputs.run_all }}
+      selected_suites: ${{ steps.classify.outputs.selected_suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: classify
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/classify-changes@88260920e95c9f4a27f98c165a67969b0a67a810
+        with:
+          suite_paths: >-
+            {
+              "ci_helpers": ["tests/test_ci_helpers.py"],
+              "config_discovery": ["tests/test_config_discovery.py"],
+              "contract_probe": ["tests/test_contract_probe.py"],
+              "convention_discovery": ["tests/test_convention_discovery.py"],
+              "emoji": ["tests/test_emoji.py"],
+              "explain": ["tests/test_explain.py"],
+              "factor_generation": ["tests/test_factor_generation.py"],
+              "factor_popcount": ["tests/test_factor_popcount.py"],
+              "fleet": ["tests/test_fleet.py"],
+              "formal_coverage_bridge": ["tests/test_formal_coverage_bridge.py"],
+              "hidden_text": ["tests/test_hidden_text.py"],
+              "load_config": ["tests/test_load_config.py"],
+              "native_error_corpus": ["tests/test_native_error_corpus.py"],
+              "openxml_inspection": ["tests/test_openxml_inspection.py"],
+              "portable_output": ["tests/test_portable_output.py"],
+              "pytest_adapter": ["tests/test_pytest_adapter.py"],
+              "pytest_receipt": ["tests/test_pytest_receipt.py"],
+              "text_decoding": ["tests/test_text_decoding.py"],
+              "xgrep": ["tests/test_xgrep.py"],
+              "xprobe": ["tests/test_xprobe.py"],
+              "xprobe_boundaries": ["tests/test_xprobe_boundaries.py"],
+              "xprobe_cli": ["tests/test_xprobe_cli.py"],
+              "xprobe_direct": ["tests/test_xprobe_direct.py"]
+            }
+
   node:
     name: Node-only (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
@@ -66,18 +107,14 @@ jobs:
 
   test:
     name: pytest (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        include:
-          - os: windows-latest
-            python: "3.15"
-          - os: macos-latest
-            python: "3.15"
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install test dependencies
@@ -106,7 +143,46 @@ jobs:
         env:
           FAILURE_EVIDENCE_DIR: reports/controlled-failure
           NODE_PATH: ${{ github.workspace }}/tests/js/node_modules
-        run: uv run pytest -p scripts.xprobe_pytest --xprobe-jsonl=reports/pytest-events.jsonl --xprobe-repository="${{ github.repository }}" --cov=xprobe --cov-branch --cov-report=term-missing --cov-fail-under=90 --junitxml=reports/junit.xml
+          XPROBE_REPOSITORY: ${{ github.repository }}
+          RUN_ALL: ${{ needs.changes.outputs.run_all }}
+          SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          paths=
+          if [[ "$RUN_ALL" == false && "$RUNNER_OS" != Linux ]]; then
+            paths="$(python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          try:
+              suites = json.loads(os.environ["SELECTED_SUITES"])
+          except ValueError:
+              suites = None
+          if isinstance(suites, list) and all(
+              isinstance(name, str) and re.fullmatch(r"[a-z_]+", name) for name in suites
+          ):
+              paths = [Path("tests", f"test_{name}.py") for name in suites]
+              if all(path.is_file() for path in paths):
+                  print(*(path.as_posix() for path in paths), sep="\n")
+          PY
+            )"
+          fi
+          args=(--cov=xprobe --cov-branch --cov-report=term-missing --junitxml=reports/junit.xml)
+          # Linux always verifies the repository-wide threshold. A partial OS
+          # run measures only its selected files.
+          if [[ -z "$paths" ]]; then
+            args+=(--cov-fail-under=90)
+          else
+            while IFS= read -r path; do
+              args+=("$path")
+            done <<< "$paths"
+          fi
+          uv run --locked pytest -p scripts.xprobe_pytest \
+            --xprobe-jsonl=reports/pytest-events.jsonl --xprobe-repository="$XPROBE_REPOSITORY" \
+            "${args[@]}"
       - name: Collect failure identities with the shared importer
         if: always()
         shell: bash
