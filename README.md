@@ -488,6 +488,7 @@ node vendor/py_launch.cjs --env-var XPROBE_PYTHON -- xprobe.py --strip-hidden - 
 the exit code are passed through unchanged; Python runs with `-S`. `XPROBE_PYTHON` picks
 the interpreter. Launcher failures (a Node older than 26, no compatible Python, spawn error, signal) exit 2.
 Supported use needs Python 3.11+ and has no in-process JavaScript API.
+✅ 3.12 confirmed by SHA comparison / 🧪 built and tested on the newest 3.x / ⭐ recommended: the newest 3.x.
 
 The former native JavaScript twin of the hidden-text rules (`hiddenText`, `stripHidden`,
 `hiddenTextRules`, and the old `xprobe.cjs` wrapper) was retired so that every
