@@ -1,11 +1,15 @@
 """Fleet contracts through the parent's shared checks (vendor/fleet_check.py): locks, pins, Node entry,
 the Python runtime floor and the benchmark guard."""
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 import json, unittest
 
 import pytest
+import yaml
 
 
 def load_vendored(name, relpath):
@@ -22,6 +26,11 @@ fleet = load_vendored("xprobe_fleet_check", "vendor/fleet_check.py")
 
 ROOT = fleet.repo_root(__file__)
 PARENT_WORKFLOW_PIN = "main"  # 🔁 own sources follow main (2026-11-28)
+PARENT_CI_ACTION_PIN = "88260920e95c9f4a27f98c165a67969b0a67a810"
+PARENT_CI_ACTIONS = {
+    "ci.yml": ("classify-changes", 1),
+    "python-result-parity.yml": ("compare-python-results", 2),
+}
 ACCEPTED = {
     "vendor/cli_args.py",
     "vendor/py_launch.cjs",
@@ -43,11 +52,26 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
 
 
 def test_parent_workflow_references_use_reviewed_rollout_commit():
-    assert set(fleet.parent_refs(ROOT, skip=(".vendor-sync-tools",))) == {PARENT_WORKFLOW_PIN}
+    refs = fleet.parent_refs(ROOT, skip=(".vendor-sync-tools",))
+    assert set(refs) == {PARENT_WORKFLOW_PIN, PARENT_CI_ACTION_PIN}
+    assert refs.count(PARENT_CI_ACTION_PIN) == sum(count for _, count in PARENT_CI_ACTIONS.values())
+    for workflow, (action, count) in PARENT_CI_ACTIONS.items():
+        text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+        assert text.count(f"uses: {fleet.PARENT}/.github/actions/{action}@{PARENT_CI_ACTION_PIN}\n") == count
 
 
-def test_every_action_is_pinned_by_full_sha_with_a_version_comment():
-    assert ("actions/upload-artifact", "cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7.0.2") in fleet.check_actions(ROOT)
+def test_every_release_action_is_pinned_by_full_sha_with_a_version_comment(tmp_path):
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        text = path.read_text(encoding="utf-8")
+        if path.name in PARENT_CI_ACTIONS:
+            action, _ = PARENT_CI_ACTIONS[path.name]
+            prefix = f"uses: {fleet.PARENT}/.github/actions/{action}@"
+            # The test above verifies the reviewed first-party SHA directly.
+            text = text.replace(f"{prefix}{PARENT_CI_ACTION_PIN}\n", f"{prefix}main\n")
+        (workflows / path.name).write_text(text, encoding="utf-8")
+    assert ("actions/upload-artifact", "cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7.0.2") in fleet.check_actions(tmp_path)
 
 
 def test_no_per_tool_wrapper_and_readme_documents_the_direct_command():
@@ -72,12 +96,40 @@ def test_vendored_launcher_keeps_its_contract():
     fleet.launcher_contract(ROOT, ENV_VAR)
 
 
-# The runtime floor: pyproject, uv.lock and the stdlib runtime-compatibility lane agree (fleet.python_floor);
-# the supported versions and the exact command stay this repository's expectation.
-def test_stdlib_runtime_matrix_covers_supported_versions():
-    assert fleet.python_floor(ROOT) == ('3.11', ['3.11', '3.12', '3.13', '3.14', '3.15'])
+# The runtime floor remains 3.11. Full test suites and the stdlib job use 3.15.
+def test_stdlib_runtime_and_os_test_matrix_use_python_315():
+    assert fleet.python_floor(ROOT) == ('3.11', ['3.15'])
     assert ('python -S -m unittest discover -s tests -p test_xprobe.py -v'
             in fleet.workflow_job(ROOT, 'runtime', 'runtime-compatibility.yml'))
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    assert workflow["jobs"]["test"]["strategy"]["matrix"] == {
+        "os": ["ubuntu-latest", "windows-latest", "macos-latest"], "python": ["3.15"],
+    }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell-step test runs on POSIX")
+@pytest.mark.parametrize(("os_name", "run_all", "suites", "files", "coverage_gate"), [
+    ("Linux", "false", '["openxml_inspection"]', [], True),
+    ("macOS", "false", '["openxml_inspection","xprobe_cli"]',
+     ["tests/test_openxml_inspection.py", "tests/test_xprobe_cli.py"], False),
+    ("Windows", "true", '["xprobe_cli"]', [], True),
+    ("Windows", "false", '["xprobe_cli","removed"]', [], True),
+    ("Windows", "false", "bad JSON", [], True),
+])
+def test_ci_preserves_full_coverage_and_selects_known_os_tests(os_name, run_all, suites, files, coverage_gate):
+    job = fleet.workflow_job(ROOT, "test")
+    body = job.split("- name: Test with branch coverage\n", 1)[1].split("      - name:", 1)[0]
+    script = dedent(body.split("        run: |\n", 1)[1])
+    result = subprocess.run(
+        ["bash", "-c", r"""uv() { printf '%s\n' "$@"; }""" + "\n" + script],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+        env={**os.environ, "RUNNER_OS": os_name, "RUN_ALL": run_all, "SELECTED_SUITES": suites,
+             "XPROBE_REPOSITORY": "example/xprobe"},
+    )
+    arguments = result.stdout.splitlines()
+    assert ("--cov-fail-under=90" in arguments) == coverage_gate
+    assert [path for path in arguments if path.startswith("tests/")] == files
+    assert "--junitxml=reports/junit.xml" in arguments
 
 
 class BenchmarkParityTests(unittest.TestCase):

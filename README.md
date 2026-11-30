@@ -98,7 +98,7 @@ selector. This does not claim optimal coverage or detection of consumer defects.
 uv run pytest --cov=xprobe --cov-branch --cov-report=term-missing --cov-fail-under=90
 ```
 
-Tests cover literal/regex/Unicode/CRLF coordinates, byte/match boundaries, hidden/binary/encoding behavior, read errors, symlinks, explicit probe expectations, malformed cases, CLI exit codes and copy-one-file import from another directory. CI runs Python 3.11–3.15 on Linux and Python 3.15 on Windows/macOS.
+Tests cover literal/regex/Unicode/CRLF coordinates, byte/match boundaries, hidden/binary/encoding behavior, read errors, symlinks, explicit probe expectations, malformed cases, CLI exit codes and copy-one-file import from another directory. CI runs pytest on Python 3.15 on Linux, Windows and macOS. Linux always runs the full suite with the 90% branch coverage threshold. Windows and macOS run the affected tests when the pull request changes only recognized test files. Code changes, shared fixtures, unknown or missing files and unreliable diffs run the full suite on all three operating systems.
 
 ## Configuration discovery and regression corpus (0.2)
 
@@ -488,7 +488,7 @@ node vendor/py_launch.cjs --env-var XPROBE_PYTHON -- xprobe.py --strip-hidden - 
 the exit code are passed through unchanged; Python runs with `-S`. `XPROBE_PYTHON` picks
 the interpreter. Launcher failures (a Node older than 26, no compatible Python, spawn error, signal) exit 2.
 Supported use needs Python 3.11+ and has no in-process JavaScript API.
-✅ 3.12 confirmed by SHA comparison / 🧪 built and tested on the newest 3.x / ⭐ recommended: the newest 3.x.
+The result parity workflow compares seeded corpus generation and JUnit import on Python 3.11–3.14 with the Python 3.15 outputs by SHA-256.
 
 The former native JavaScript twin of the hidden-text rules (`hiddenText`, `stripHidden`,
 `hiddenTextRules`, and the old `xprobe.cjs` wrapper) was retired so that every
@@ -519,7 +519,7 @@ See [cross-repository recipes, trial results and limits](docs/stdlib-discovery.m
 The standard-library runtime and development/test environments support Python
 3.11+, declared by `project.requires-python` in `pyproject.toml`. The separate
 `runtime-compatibility` CI lane executes
-behavior tests with `python -S`, without installing pytest or any third-party
+behavior tests with `python -S` on Python 3.15, without installing pytest or any third-party
 package. Development/test dependencies use a committed uv lock:
 
 ```sh
