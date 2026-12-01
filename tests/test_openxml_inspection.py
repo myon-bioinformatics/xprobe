@@ -59,6 +59,30 @@ class OpenXmlInspection(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout), result)
 
+    def test_local_compression_method_mismatch(self):
+        payload = bytearray(package())
+        member = "ppt/slides/slide1.xml"
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            info = archive.getinfo(member)
+            self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+            offset = info.header_offset + 8  # Local header compression method
+        payload[offset:offset + 2] = zipfile.ZIP_STORED.to_bytes(2, "little")
+
+        # The stdlib check was backported at different patch levels.
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            try:
+                archive.read(member)
+            except zipfile.BadZipFile:
+                rejects_mismatch = True
+            else:
+                rejects_mismatch = False
+        if rejects_mismatch:
+            with self.assertRaisesRegex(ValueError, "^invalid ZIP package$") as caught:
+                xprobe.inspect_openxml(bytes(payload))
+            self.assertIsInstance(caught.exception.__cause__, zipfile.BadZipFile)
+        else:
+            self.assertEqual(xprobe.inspect_openxml(bytes(payload)), xprobe.inspect_openxml(package()))
+
     def test_xlsx_and_docx_discovery(self):
         for root, expected in (("xl/workbook.xml", "xlsx"),
                                ("word/document.xml", "docx")):
