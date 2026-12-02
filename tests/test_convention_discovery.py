@@ -380,3 +380,39 @@ def test_retired_import_cli_multiple_roots_and_empty_scope(tmp_path, capsys):
     assert xprobe.main(args + ["--include", "*.toml"]) == 2
     reports = json.loads(capsys.readouterr().out)
     assert len(reports) == 2 and all(r["scanned"] == 0 for r in reports)
+
+
+def test_retired_import_inside_explicit_python_command_literal():
+    source = (
+        'note = "import retired.module"\n'
+        'self.run_python("-c", "import retired.module\\nfrom pkg import old")\n'
+        'cli_args.run_cli("-c", "import retired.child")\n'
+        'unrelated("-c", "import retired.other")\n'
+        '# self.run_python("-c", "import retired.comment")\n'
+    )
+    assert xprobe.python_import_references(source, names=("retired", "pkg.old")) == []
+    rows = xprobe.python_import_references(source, names=("retired", "pkg.old"),
+                                          python_code_calls=("self.run_python", "cli_args.run_cli"))
+    assert rows == [
+        {"name": "pkg.old", "kind": "embedded_from_member", "line": 2, "code_line": 2},
+        {"name": "retired.module", "kind": "embedded_import", "line": 2, "code_line": 1},
+        {"name": "retired.child", "kind": "embedded_import", "line": 3, "code_line": 1},
+    ]
+
+
+def test_retired_import_literal_python_command_cli_and_incomplete(tmp_path):
+    target = tmp_path / "source.py"
+    target.write_text('run_cli("-c", "import retired.module")\n', encoding="utf-8")
+    argv = ["--root", str(target), "--retired-import", "retired",
+            "--python-code-call", "run_cli"]
+    result = run_cli(ROOT / "xprobe.py", *argv, python_options=("-S",), timeout=20)
+    assert result.returncode == 1, result.stderr
+    assert result.json()["references"][0]["kind"] == "embedded_import"
+    target.write_text('run_cli("-c", code)\n', encoding="utf-8")
+    incomplete = run_cli(ROOT / "xprobe.py", *argv, python_options=("-S",), timeout=20)
+    assert incomplete.returncode == 2
+    assert incomplete.json()["errors"][0]["reason"] == "ValueError"
+    target.write_text('run_cli("-c", "def invalid(")\n', encoding="utf-8")
+    broken = run_cli(ROOT / "xprobe.py", *argv, python_options=("-S",), timeout=20)
+    assert broken.returncode == 2
+    assert broken.json()["errors"][0]["reason"] == "SyntaxError"

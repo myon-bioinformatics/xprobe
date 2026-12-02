@@ -85,8 +85,14 @@ from-member candidates, literal dynamic import calls and literal `sys.modules`
 writes/setdefault, with file/line/kind/name. Match complete dotted components
 or descendants, not substrings. Comments and ordinary strings are not import
 references; from-members may be attributes. Computed names, relative imports,
-aliases of import functions and strings containing executable code are not resolved.
-The scanner never executes the consumer. Use the existing `search_files` for
+aliases of import functions and general computed programs are not resolved.
+For a known Python launcher, opt in with `--python-code-call run_cli` (or the exact
+qualified callable, e.g. `self.run_python`). The scanner parses only literal
+Python source following a literal first `-c` argument in those calls; reports
+include the outer call line and the inner `code_line`. Nonliteral or invalid
+selected code makes the scan incomplete. The equivalent API keyword is
+`python_code_calls=("run_cli",)`. Variable propagation, shell commands and
+nested program launchers are not resolved. The scanner never executes the consumer. Use the existing `search_files` for
 literal paths in TOML, YAML, scripts and docs; keep historical evidence separate
 from live callers. Use cli_args for real isolated CLI acceptance tests.
 
