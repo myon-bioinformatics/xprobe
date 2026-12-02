@@ -319,11 +319,15 @@ def test_cli_mojibake_modes(tmp_path, capsys, monkeypatch):
     out2 = capsys.readouterr().out
     assert "utf8_as_cp932 (hiragana)" in out2
 
-    # Mode 3: --restore-mojibake file
-    code3 = xprobe.main(["--restore-mojibake", str(p)])
+    # Mode 3: only the canonical --read-text spelling is supported.
+    code3 = xprobe.main(["--read-text", str(p)])
     assert code3 == 0
     out3 = capsys.readouterr().out.replace("\r\n", "\n")
     assert out3 == "Status: こんにちは OK\n"
+    with pytest.raises(SystemExit) as old_cli:
+        xprobe.main(["--restore-mojibake", str(p)])
+    assert old_cli.value.code == 2
+    assert "--restore-mojibake" in capsys.readouterr().err
 
     # Mode 4: --search --normalize mojibake --brief
     code4 = xprobe.main(["--search", "こんにちは", "--normalize", "mojibake", "--brief", "--root", str(tmp_path)])

@@ -260,8 +260,8 @@ python -S xprobe.py --search 'こんにちは' --normalize mojibake --root expor
 python -S xprobe.py --mojibake --root exports
 ```
 
-`--restore-mojibake FILE` remains an alias for `--read-text FILE`. The reading
-mode automatically tries common encodings and repairs recognized mojibake.
+The `--read-text FILE` mode automatically tries common encodings and repairs
+recognized mojibake.
 It prints a UTF-8 reading view without changing the input file. The default
 read limit is 1,000,000 bytes, adjustable with `--max-bytes` and also enforced
 for stdin. A partial reading still exits 0 so a viewer can show the useful
