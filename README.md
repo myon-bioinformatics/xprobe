@@ -68,6 +68,34 @@ assert xprobe.run_cases(int, [
 inputs = xprobe.boundary_cases("text")
 ```
 
+## Detect retired imports during package migrations
+
+Declare the retired names from a reviewed rename/removal diff, then scan the actual
+consumer checkouts before running integration tests. No repository-specific names
+are built into xprobe.
+
+```sh
+python -S xprobe.py --root ../consumer --retired-import old_package --retired-import pkg.old_module --exclude-dir vendor --brief
+python -S xprobe.py --root ../consumer --search 'old_package/' --include '*.toml' --include '*.yml' --include-hidden
+```
+
+`python_import_references(source, names=...)` and
+`discover_import_references(root, names=...)` report explicit absolute imports,
+from-member candidates, literal dynamic import calls and literal `sys.modules`
+writes/setdefault, with file/line/kind/name. Match complete dotted components
+or descendants, not substrings. Comments and ordinary strings are not import
+references; from-members may be attributes. Computed names, relative imports,
+aliases of import functions and strings containing executable code are not resolved.
+The scanner never executes the consumer. Use the existing `search_files` for
+literal paths in TOML, YAML, scripts and docs; keep historical evidence separate
+from live callers. Use cli_args for real isolated CLI acceptance tests.
+
+For `--retired-import`, 0 means at least one Python source was scanned and
+no explicit references were found in the selected scope; 1 means findings;
+2 means errors, skips, a limit, an empty scope or invalid input. Multiple roots
+and names are supported. Limits are per root. A clean static scan is not proof
+of a valid import graph or full migration.
+
 ## Supported / unsupported
 
 - File search excludes hidden entries by default, skips symlinks/special files, binary/NUL, oversized and undecodable files. Explicit root files are searched regardless of their name. Skips and read errors are distinct from an empty match set.

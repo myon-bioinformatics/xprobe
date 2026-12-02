@@ -289,3 +289,94 @@ def test_single_file_works_without_site_packages(tmp_path):
     result = run_cli("xprobe.py", "--symbols", "target.py", python_options=("-S",), cwd=tmp_path, timeout=20)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["symbols"][0]["name"] == "probe"
+
+
+# ---- Explicit old import names: migration checks, not an import resolver ----
+
+def test_retired_import_references_distinguish_code_and_text():
+    source = """import legacy as alias, legacy_helpers
+from legacy.child import api
+from pkg import removed, kept
+from . import legacy
+from .legacy import api
+importlib.import_module("legacy.dynamic")
+importlib.import_module(name="legacy")
+__import__("legacy", level=1)
+__import__("legacy.child")
+sys.modules["legacy"] = module
+sys.modules.setdefault("legacy.alias", module)
+_ = sys.modules["legacy"]
+assert "legacy" not in sys.modules
+text = "import legacy"
+# import legacy
+importlib.import_module(name)
+raise RuntimeError("must not execute")
+"""
+    got = xprobe.python_import_references(source, names=("legacy", "pkg.removed"))
+    assert [(r["line"], r["kind"], r["name"]) for r in got] == [
+        (1, "import", "legacy"),
+        (2, "from", "legacy.child"),
+        (3, "from_member", "pkg.removed"),
+        (6, "dynamic", "legacy.dynamic"),
+        (7, "dynamic", "legacy"),
+        (9, "dynamic", "legacy.child"),
+        (10, "module_registry", "legacy"),
+        (11, "module_registry", "legacy.alias"),
+    ]
+    assert xprobe.python_import_references(b"# old name only\n", names="legacy") == []
+
+
+@pytest.mark.parametrize("names", [(), ("",), ("old..name",), (".relative",), ("old-name",), (1,)])
+def test_retired_import_names_validated_before_scan(tmp_path, names):
+    with pytest.raises(ValueError):
+        xprobe.discover_import_references(tmp_path, names=names)
+
+
+def test_retired_import_scan_limits_exclusions_and_incomplete_receipts(tmp_path):
+    (tmp_path / "caller.py").write_text("import legacy\nfrom legacy import f\n", encoding="utf-8")
+    (tmp_path / "new.py").write_text("from current import f\n", encoding="utf-8")
+    old = tmp_path / "history"
+    old.mkdir()
+    (old / "saved.py").write_text("import legacy\n", encoding="utf-8")
+    options = {"names": "legacy", "exclude_dirs": ("history",)}
+    result = xprobe.discover_import_references(tmp_path, **options, max_references=2)
+    assert not result["truncated"] and result["scanned"] == 2
+    assert [(r["path"], r["line"]) for r in result["references"]] == [
+        ("caller.py", 1), ("caller.py", 2)]
+    assert xprobe.discover_import_references(tmp_path, **options, max_references=1)["truncated"]
+    assert xprobe.discover_import_references(tmp_path, **options, max_files=1)["truncated"]
+    (tmp_path / "bad.py").write_text("def broken(\n", encoding="utf-8")
+    (tmp_path / "big.py").write_bytes(b"#" * 100)
+    report = xprobe.discover_import_references(tmp_path, **options, max_bytes=60)
+    assert report["errors"] == [{"path": "bad.py", "reason": "SyntaxError"}]
+    assert report["skipped"] == [{"path": "big.py", "reason": "too_large"}]
+
+
+def test_retired_import_cli_standalone_fails_before_execution(tmp_path):
+    source = tmp_path / "caller.py"
+    source.write_text("import old.api\nraise RuntimeError('do not execute')\n", encoding="utf-8")
+    script = tmp_path / "xprobe.py"
+    script.write_bytes((ROOT / "xprobe.py").read_bytes())
+    args = ("--root", source, "--retired-import", "old")
+    result = run_cli(script, *args, python_options=("-I", "-S"), cwd=tmp_path, timeout=20)
+    assert result.returncode == 1, result.stderr
+    report = json.loads(result.stdout)
+    assert report["references"] == [{"path": "caller.py", "line": 1, "name": "old.api", "kind": "import"}]
+    source.write_text("import current.api\n", encoding="utf-8")
+    assert run_cli(script, *args, python_options=("-I", "-S"), cwd=tmp_path, timeout=20).returncode == 0
+    source.write_text("def invalid(\n", encoding="utf-8")
+    assert run_cli(script, *args, python_options=("-I", "-S"), cwd=tmp_path, timeout=20).returncode == 2
+
+
+def test_retired_import_cli_multiple_roots_and_empty_scope(tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "caller.py").write_text("from pkg import old\n", encoding="utf-8")
+    (b / "caller.py").write_text("from pkg import new\n", encoding="utf-8")
+    args = ["--root", str(a), "--root", str(b), "--retired-import", "pkg.old"]
+    assert xprobe.main(args + ["--brief"]) == 1
+    assert capsys.readouterr().out == f"{a}/caller.py:1: from_member pkg.old\n"
+    assert xprobe.main(args + ["--include", "*.toml"]) == 2
+    reports = json.loads(capsys.readouterr().out)
+    assert len(reports) == 2 and all(r["scanned"] == 0 for r in reports)
