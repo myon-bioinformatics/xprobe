@@ -736,18 +736,24 @@ def _import_names(names):
     return tuple(dict.fromkeys(names))
 
 
-def python_import_references(source, *, names):
+def python_import_references(source, *, names, python_code_calls=()):
     """Locate explicit references to caller-selected absolute Python import names.
 
     Match full dotted names or their descendants, never arbitrary substrings.
     Includes import/from statements, literal importlib.import_module/__import__
     calls and literal sys.modules writes/setdefault. A from-member may be an
     attribute rather than a module. Relative imports, computed names, aliases
-    of the import functions and string-embedded programs are not resolved.
+    of the import functions are not resolved. For explicitly selected Python
+    launch callables, inspect a literal first '-c' argument and its following
+    literal code. Other strings are not programs. Nonliteral code in such a
+    call is incomplete (ValueError); syntax errors also remain visible.
     This is a static candidate inventory, not an import resolver or proof of
     reachability. Source is never executed; line numbers are one-based.
     """
     names = _import_names(names)
+    python_code_calls = _globs((python_code_calls,) if isinstance(python_code_calls, str) else python_code_calls)
+    if python_code_calls:
+        python_code_calls = _import_names(python_code_calls)
     if not isinstance(source, (str, bytes)):
         raise TypeError("source must be str or bytes")
     rows = []
@@ -782,6 +788,14 @@ def python_import_references(source, *, names):
                     add(node, node.module + "." + alias.name, "from_member")
         elif isinstance(node, ast.Call):
             func = dotted(node.func)
+            if func in python_code_calls and node.args and literal(node.args[0]) == "-c":
+                code = literal(node.args[1]) if len(node.args) > 1 else None
+                if code is None:
+                    raise ValueError("nonliteral Python command code")
+                # Scan only this explicit program, never arbitrary strings or nested launchers.
+                for row in python_import_references(code, names=names):
+                    rows.append({"name": row["name"], "kind": "embedded_" + row["kind"],
+                                 "line": node.lineno, "code_line": row["line"]})
             value = node.args[0] if node.args else next(
                 (kw.value for kw in node.keywords if kw.arg == "name"), None)
             if func == "importlib.import_module":
@@ -961,7 +975,7 @@ def discover_python(root=".", *, include=("*.py",), patterns=("*",), kinds=(),
                                  reader=lambda source: python_symbols(source, pattern=patterns, kinds=kinds))
 
 
-def discover_import_references(root=".", *, names, include=("*.py",),
+def discover_import_references(root=".", *, names, python_code_calls=(), include=("*.py",),
                                exclude_dirs=_DEFAULT_EXCLUDE, include_hidden=False,
                                max_files=5000, max_bytes=1_000_000, max_references=1000):
     """Scan caller-selected names in Python files using the same bounded discovery.
@@ -971,12 +985,15 @@ def discover_import_references(root=".", *, names, include=("*.py",),
     for configuration, documentation, script paths and other literal text.
     """
     names = _import_names(names)
+    python_code_calls = _globs((python_code_calls,) if isinstance(python_code_calls, str) else python_code_calls)
+    python_import_references("", names=names, python_code_calls=python_code_calls)
     _limit(max_bytes, "max_bytes")
     _limit(max_references, "max_references")
     return _discover_python_rows(root, include=include, exclude_dirs=exclude_dirs,
                                  include_hidden=include_hidden, max_files=max_files,
                                  max_bytes=max_bytes, max_rows=max_references, key="references",
-                                 reader=lambda source: python_import_references(source, names=names))
+                                 reader=lambda source: python_import_references(source, names=names,
+                                                                               python_code_calls=python_code_calls))
 
 
 def _discover_python_rows(root, *, include, exclude_dirs, include_hidden, max_files,
@@ -2979,6 +2996,8 @@ def main(argv=None):
     modes.add_argument("--discover", action="store_true", help="Discover files under --root using --include conventions")
     modes.add_argument("--retired-import", action="append", metavar="NAME",
                        help="Find explicit references to an old dotted import name; repeat for OR (0 clean, 1 findings, 2 incomplete)")
+    parser.add_argument("--python-code-call", action="append", metavar="NAME",
+                        help="--retired-import: inspect literal Python -c source passed to this exact callable; repeat")
     parser.add_argument("--symbol-pattern", action="append", metavar="GLOB",
                         help="--symbols: short or lexical dotted name; repeat for OR, default '*'")
     parser.add_argument("--symbol-kind", action="append", choices=("class", "function", "async_function"),help="--symbols: only this kind; repeat for OR")
@@ -3052,11 +3071,13 @@ def main(argv=None):
                           report_id=args.report_id if args.report_id is not None else "junit")
     if any(v is not None for v in (args.repository, args.commit_sha, args.report_id)):
         parser.error("--repository, --commit-sha and --report-id require --junit")
+    if args.python_code_call and not args.retired_import:
+        parser.error("--python-code-call requires --retired-import")
     roots = args.root or ["."]
     try:
         if args.retired_import:
             reports = [discover_import_references(
-                root, names=args.retired_import,
+                root, names=args.retired_import, python_code_calls=args.python_code_call or (),
                 include=args.include if args.include is not None else ("*.py",),
                 exclude_dirs=_DEFAULT_EXCLUDE + tuple(args.exclude_dir or ()),
                 include_hidden=args.include_hidden, max_files=args.max_files,
