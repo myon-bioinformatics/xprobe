@@ -2913,7 +2913,7 @@ def main(argv=None):
     modes.add_argument("--emoji-explain", metavar="TEXT", help="Split TEXT into emoji sequences with names and code points")
     parser.add_argument("--emoji-names", metavar="FILE", help="Names table for --emoji/--emoji-explain (QueRyu emoji_names.json)")
     modes.add_argument("--mojibake", action="store_true", help="Scan --root for Japanese mojibake findings; 1 if any")
-    modes.add_argument("--read-text", "--restore-mojibake", dest="restore_mojibake", metavar="FILE",
+    modes.add_argument("--read-text", dest="read_text_file", metavar="FILE",
                        help="Auto-decode FILE ('-' = stdin), repair known mojibake, and print readable UTF-8")
     parser.add_argument("--text-report", action="store_true",
                         help="With --read-text, return JSON with text, original decoded view and diagnostics")
@@ -2937,8 +2937,8 @@ def main(argv=None):
     parser.add_argument("--skip", action="append", default=[], help="Field not used as a condition")
     parser.add_argument("--top", type=int, default=5,help="--explain: conditions ranked (default: %(default)s)")
     args = parser.parse_args(argv)
-    if args.text_report and args.restore_mojibake is None:
-        parser.error("--text-report requires --read-text or --restore-mojibake")
+    if args.text_report and args.read_text_file is None:
+        parser.error("--text-report requires --read-text")
     if args.openxml is not None:
         try:
             report = inspect_openxml(args.openxml, max_xml_bytes=args.max_bytes)
@@ -3023,12 +3023,12 @@ def main(argv=None):
             else:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0
-        if args.restore_mojibake is not None:
+        if args.read_text_file is not None:
             _limit(args.max_bytes, "max_bytes")
-            if args.restore_mojibake == "-":
+            if args.read_text_file == "-":
                 raw = sys.stdin.buffer.read(args.max_bytes + 1)
             else:
-                with Path(args.restore_mojibake).open("rb") as stream:
+                with Path(args.read_text_file).open("rb") as stream:
                     raw = stream.read(args.max_bytes + 1)
             if len(raw) > args.max_bytes:
                 print("input exceeds --max-bytes", file=sys.stderr)
