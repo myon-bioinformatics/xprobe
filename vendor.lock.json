@@ -40,11 +40,11 @@
     {
       "repository": "myon-bioinformatics/cli_args",
       "ref": "main",
-      "commit": "23b80db72b17ea17465e87694de1e1ed299ef9a5",
+      "commit": "13d7380bd18f574e76d584759531dadb6e2ab3f2",
       "source": "cli_args.py",
       "destination": "vendor/cli_args.py",
-      "blob_sha": "cbc029507cb38d60820ca44a97bd28d36fe19a7f",
-      "sha256": "5fd937a2bddcf76142aa7a1dac8049eeedd4977219b9cd1073eab2f11c0cd0ac"
+      "blob_sha": "fa96b4b1d6c3b88aa39a6debd740c306cd7fedfd",
+      "sha256": "1c684173ea64f384f26d584157397aa4b290bff1a47a29ddbc219c251c0451e5"
     }
   ]
 }
