@@ -18,7 +18,8 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "emoji_sequences", "emoji_identity", "emoji_name", "emoji_find", "emoji_inventory",
            "load_emoji_names", "hidden_text", "hidden_text_rules", "strip_hidden", "hidden_text_scan",
            "mojibake_text", "restore_mojibake", "mojibake_scan", "decode_text", "readable_text",
-           "python_symbols", "discover_files", "discover_python", "inspect_openxml"]
+           "python_symbols", "discover_files", "discover_python", "inspect_openxml",
+           "python_import_references", "discover_import_references"]
 
 
 def _limit(value, name):
@@ -728,6 +729,90 @@ def python_symbols(source, *, pattern="*", kinds=()):
     return sorted(rows, key=lambda row: (row["qualname"], row["line"]))
 
 
+def _import_names(names):
+    names = _globs((names,) if isinstance(names, str) else names)
+    if not names or any(not all(part.isidentifier() for part in name.split(".")) for name in names):
+        raise ValueError("expected non-empty absolute dotted import names")
+    return tuple(dict.fromkeys(names))
+
+
+def python_import_references(source, *, names, python_code_calls=()):
+    """Locate explicit references to caller-selected absolute Python import names.
+
+    Match full dotted names or their descendants, never arbitrary substrings.
+    Includes import/from statements, literal importlib.import_module/__import__
+    calls and literal sys.modules writes/setdefault. A from-member may be an
+    attribute rather than a module. Relative imports, computed names, aliases
+    of the import functions are not resolved. For explicitly selected Python
+    launch callables, inspect a literal first '-c' argument and its following
+    literal code. Other strings are not programs. Nonliteral code in such a
+    call is incomplete (ValueError); syntax errors also remain visible.
+    This is a static candidate inventory, not an import resolver or proof of
+    reachability. Source is never executed; line numbers are one-based.
+    """
+    names = _import_names(names)
+    python_code_calls = _globs((python_code_calls,) if isinstance(python_code_calls, str) else python_code_calls)
+    if python_code_calls:
+        python_code_calls = _import_names(python_code_calls)
+    if not isinstance(source, (str, bytes)):
+        raise TypeError("source must be str or bytes")
+    rows = []
+
+    def matches(name):
+        return isinstance(name, str) and any(name == old or name.startswith(old + ".") for old in names)
+
+    def add(node, name, kind):
+        if matches(name):
+            rows.append({"name": name, "kind": kind, "line": node.lineno})
+
+    def dotted(node):
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            base = dotted(node.value)
+            return base + "." + node.attr if base else ""
+        return ""
+
+    def literal(node):
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                add(node, alias.name, "import")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if matches(node.module):
+                add(node, node.module, "from")
+            else:
+                for alias in node.names:
+                    add(node, node.module + "." + alias.name, "from_member")
+        elif isinstance(node, ast.Call):
+            func = dotted(node.func)
+            if func in python_code_calls and node.args and literal(node.args[0]) == "-c":
+                code = literal(node.args[1]) if len(node.args) > 1 else None
+                if code is None:
+                    raise ValueError("nonliteral Python command code")
+                # Scan only this explicit program, never arbitrary strings or nested launchers.
+                for row in python_import_references(code, names=names):
+                    rows.append({"name": row["name"], "kind": "embedded_" + row["kind"],
+                                 "line": node.lineno, "code_line": row["line"]})
+            value = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "name"), None)
+            if func == "importlib.import_module":
+                add(node, literal(value), "dynamic")
+            elif func == "__import__":
+                level = node.args[4] if len(node.args) > 4 else next(
+                    (kw.value for kw in node.keywords if kw.arg == "level"), None)
+                if level is None or (isinstance(level, ast.Constant) and level.value == 0):
+                    add(node, literal(value), "dynamic")
+            elif func == "sys.modules.setdefault" and node.args:
+                add(node, literal(node.args[0]), "module_registry")
+        elif (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+              and dotted(node.value) == "sys.modules"):
+            add(node, literal(node.slice), "module_registry")
+    return sorted(rows, key=lambda row: (row["line"], row["name"], row["kind"]))
+
+
 def boundary_cases(kind="text"):
     """Return fresh named input values; no target function is inferred.
 
@@ -884,9 +969,38 @@ def discover_python(root=".", *, include=("*.py",), patterns=("*",), kinds=(),
     # Validate filters even for empty roots; retain generator inputs once.
     patterns, kinds = _globs(patterns), _globs(kinds)
     python_symbols("", pattern=patterns, kinds=kinds)
+    return _discover_python_rows(root, include=include, exclude_dirs=exclude_dirs,
+                                 include_hidden=include_hidden, max_files=max_files,
+                                 max_bytes=max_bytes, max_rows=max_symbols, key="symbols",
+                                 reader=lambda source: python_symbols(source, pattern=patterns, kinds=kinds))
+
+
+def discover_import_references(root=".", *, names, python_code_calls=(), include=("*.py",),
+                               exclude_dirs=_DEFAULT_EXCLUDE, include_hidden=False,
+                               max_files=5000, max_bytes=1_000_000, max_references=1000):
+    """Scan caller-selected names in Python files using the same bounded discovery.
+
+    Check errors, skipped, truncated and scanned before treating an empty
+    references list as a complete observation. Use search_files separately
+    for configuration, documentation, script paths and other literal text.
+    """
+    names = _import_names(names)
+    python_code_calls = _globs((python_code_calls,) if isinstance(python_code_calls, str) else python_code_calls)
+    python_import_references("", names=names, python_code_calls=python_code_calls)
+    _limit(max_bytes, "max_bytes")
+    _limit(max_references, "max_references")
+    return _discover_python_rows(root, include=include, exclude_dirs=exclude_dirs,
+                                 include_hidden=include_hidden, max_files=max_files,
+                                 max_bytes=max_bytes, max_rows=max_references, key="references",
+                                 reader=lambda source: python_import_references(source, names=names,
+                                                                               python_code_calls=python_code_calls))
+
+
+def _discover_python_rows(root, *, include, exclude_dirs, include_hidden, max_files,
+                          max_bytes, max_rows, key, reader):
     found = discover_files(root, include=include, exclude_dirs=exclude_dirs,
                            include_hidden=include_hidden, max_files=max_files)
-    report = {**found, "symbols": [], "scanned": 0}
+    report = {**found, key: [], "scanned": 0}
     base = Path(root)
     directory_root = base.is_dir()
     for label in found["files"]:
@@ -900,16 +1014,16 @@ def discover_python(root=".", *, include=("*.py",), patterns=("*",), kinds=(),
             if len(source) > max_bytes:
                 report["skipped"].append({"path": label, "reason": "too_large"})
                 continue
-            rows = python_symbols(source, pattern=patterns, kinds=kinds)
+            rows = reader(source)
         except (OSError, SyntaxError, ValueError, UnicodeError, RecursionError) as error:
             report["errors"].append({"path": label, "reason": type(error).__name__})
             continue
         report["scanned"] += 1
         for row in rows:
-            if len(report["symbols"]) == max_symbols:
+            if len(report[key]) == max_rows:
                 report["truncated"] = True
                 return report
-            report["symbols"].append({"path": label, **row})
+            report[key].append({"path": label, **row})
     return report
 
 
@@ -2880,6 +2994,10 @@ def main(argv=None):
     modes.add_argument("--presets", action="store_true", help="List the named regexes")
     modes.add_argument("--symbols", metavar="PATH", help="Find Python definitions in a file or directory")
     modes.add_argument("--discover", action="store_true", help="Discover files under --root using --include conventions")
+    modes.add_argument("--retired-import", action="append", metavar="NAME",
+                       help="Find explicit references to an old dotted import name; repeat for OR (0 clean, 1 findings, 2 incomplete)")
+    parser.add_argument("--python-code-call", action="append", metavar="NAME",
+                        help="--retired-import: inspect literal Python -c source passed to this exact callable; repeat")
     parser.add_argument("--symbol-pattern", action="append", metavar="GLOB",
                         help="--symbols: short or lexical dotted name; repeat for OR, default '*'")
     parser.add_argument("--symbol-kind", action="append", choices=("class", "function", "async_function"),help="--symbols: only this kind; repeat for OR")
@@ -2913,7 +3031,7 @@ def main(argv=None):
     modes.add_argument("--emoji-explain", metavar="TEXT", help="Split TEXT into emoji sequences with names and code points")
     parser.add_argument("--emoji-names", metavar="FILE", help="Names table for --emoji/--emoji-explain (QueRyu emoji_names.json)")
     modes.add_argument("--mojibake", action="store_true", help="Scan --root for Japanese mojibake findings; 1 if any")
-    modes.add_argument("--read-text", "--restore-mojibake", dest="restore_mojibake", metavar="FILE",
+    modes.add_argument("--read-text", dest="read_text_file", metavar="FILE",
                        help="Auto-decode FILE ('-' = stdin), repair known mojibake, and print readable UTF-8")
     parser.add_argument("--text-report", action="store_true",
                         help="With --read-text, return JSON with text, original decoded view and diagnostics")
@@ -2937,8 +3055,8 @@ def main(argv=None):
     parser.add_argument("--skip", action="append", default=[], help="Field not used as a condition")
     parser.add_argument("--top", type=int, default=5,help="--explain: conditions ranked (default: %(default)s)")
     args = parser.parse_args(argv)
-    if args.text_report and args.restore_mojibake is None:
-        parser.error("--text-report requires --read-text or --restore-mojibake")
+    if args.text_report and args.read_text_file is None:
+        parser.error("--text-report requires --read-text")
     if args.openxml is not None:
         try:
             report = inspect_openxml(args.openxml, max_xml_bytes=args.max_bytes)
@@ -2953,8 +3071,35 @@ def main(argv=None):
                           report_id=args.report_id if args.report_id is not None else "junit")
     if any(v is not None for v in (args.repository, args.commit_sha, args.report_id)):
         parser.error("--repository, --commit-sha and --report-id require --junit")
+    if args.python_code_call and not args.retired_import:
+        parser.error("--python-code-call requires --retired-import")
     roots = args.root or ["."]
     try:
+        if args.retired_import:
+            reports = [discover_import_references(
+                root, names=args.retired_import, python_code_calls=args.python_code_call or (),
+                include=args.include if args.include is not None else ("*.py",),
+                exclude_dirs=_DEFAULT_EXCLUDE + tuple(args.exclude_dir or ()),
+                include_hidden=args.include_hidden, max_files=args.max_files,
+                max_bytes=args.max_bytes, max_references=args.max_matches) for root in roots]
+            if args.brief:
+                for report in reports:
+                    prefix = report["path"] + "/" if len(reports) > 1 else ""
+                    for row in report["references"]:
+                        print(f"{prefix}{row['path']}:{row['line']}: {row['kind']} {row['name']}")
+                    for key in ("errors", "skipped"):
+                        for row in report[key]:
+                            print(f"{key}: {prefix}{row['path']} ({row['reason']})", file=sys.stderr)
+                    if report["truncated"]:
+                        print("truncated: " + report["path"], file=sys.stderr)
+                    if not report["scanned"]:
+                        print("no Python sources scanned: " + report["path"], file=sys.stderr)
+            else:
+                print(json.dumps(reports[0] if len(reports) == 1 else reports,
+                                 ensure_ascii=True, sort_keys=True, indent=2))
+            if any(r["errors"] or r["skipped"] or r["truncated"] or not r["scanned"] for r in reports):
+                return 2
+            return 1 if any(r["references"] for r in reports) else 0
         if args.discover or (args.symbols is not None and Path(args.symbols).is_dir()):
             if args.discover and len(roots) != 1:
                 raise ValueError("file discovery takes one root")
@@ -3023,12 +3168,12 @@ def main(argv=None):
             else:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0
-        if args.restore_mojibake is not None:
+        if args.read_text_file is not None:
             _limit(args.max_bytes, "max_bytes")
-            if args.restore_mojibake == "-":
+            if args.read_text_file == "-":
                 raw = sys.stdin.buffer.read(args.max_bytes + 1)
             else:
-                with Path(args.restore_mojibake).open("rb") as stream:
+                with Path(args.read_text_file).open("rb") as stream:
                     raw = stream.read(args.max_bytes + 1)
             if len(raw) > args.max_bytes:
                 print("input exceeds --max-bytes", file=sys.stderr)

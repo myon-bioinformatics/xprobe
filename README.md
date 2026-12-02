@@ -68,6 +68,40 @@ assert xprobe.run_cases(int, [
 inputs = xprobe.boundary_cases("text")
 ```
 
+## Detect retired imports during package migrations
+
+Declare the retired names from a reviewed rename/removal diff, then scan the actual
+consumer checkouts before running integration tests. No repository-specific names
+are built into xprobe.
+
+```sh
+python -S xprobe.py --root ../consumer --retired-import old_package --retired-import pkg.old_module --exclude-dir vendor --brief
+python -S xprobe.py --root ../consumer --search 'old_package/' --include '*.toml' --include '*.yml' --include-hidden
+```
+
+`python_import_references(source, names=...)` and
+`discover_import_references(root, names=...)` report explicit absolute imports,
+from-member candidates, literal dynamic import calls and literal `sys.modules`
+writes/setdefault, with file/line/kind/name. Match complete dotted components
+or descendants, not substrings. Comments and ordinary strings are not import
+references; from-members may be attributes. Computed names, relative imports,
+aliases of import functions and general computed programs are not resolved.
+For a known Python launcher, opt in with `--python-code-call run_cli` (or the exact
+qualified callable, e.g. `self.run_python`). The scanner parses only literal
+Python source following a literal first `-c` argument in those calls; reports
+include the outer call line and the inner `code_line`. Nonliteral or invalid
+selected code makes the scan incomplete. The equivalent API keyword is
+`python_code_calls=("run_cli",)`. Variable propagation, shell commands and
+nested program launchers are not resolved. The scanner never executes the consumer. Use the existing `search_files` for
+literal paths in TOML, YAML, scripts and docs; keep historical evidence separate
+from live callers. Use cli_args for real isolated CLI acceptance tests.
+
+For `--retired-import`, 0 means at least one Python source was scanned and
+no explicit references were found in the selected scope; 1 means findings;
+2 means errors, skips, a limit, an empty scope or invalid input. Multiple roots
+and names are supported. Limits are per root. A clean static scan is not proof
+of a valid import graph or full migration.
+
 ## Supported / unsupported
 
 - File search excludes hidden entries by default, skips symlinks/special files, binary/NUL, oversized and undecodable files. Explicit root files are searched regardless of their name. Skips and read errors are distinct from an empty match set.
@@ -260,8 +294,8 @@ python -S xprobe.py --search 'こんにちは' --normalize mojibake --root expor
 python -S xprobe.py --mojibake --root exports
 ```
 
-`--restore-mojibake FILE` remains an alias for `--read-text FILE`. The reading
-mode automatically tries common encodings and repairs recognized mojibake.
+The `--read-text FILE` mode automatically tries common encodings and repairs
+recognized mojibake.
 It prints a UTF-8 reading view without changing the input file. The default
 read limit is 1,000,000 bytes, adjustable with `--max-bytes` and also enforced
 for stdin. A partial reading still exits 0 so a viewer can show the useful
