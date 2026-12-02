@@ -534,7 +534,7 @@ vendored launcher and older-runtime compatibility paths are retained unchanged,
 but do not extend the supported Python range. Portability analysis can still
 target Python 3.10 or other versions independently of the interpreter running
 xprobe. CI pins checkout v7.0.1,
-setup-node v7.1.0, setup-uv v10.3.3, and upload-artifact v7
+setup-node v7.2.0, setup-uv v10.4.1, and upload-artifact v7
 by full commit SHA (or major tag for upload-artifact), and uses the latest uv.
 Python for CI comes from setup-uv (`actions/setup-python` is not used).
 ``load_toml`` / ``load_yaml`` Node fallbacks require Node 26+. The canonical
