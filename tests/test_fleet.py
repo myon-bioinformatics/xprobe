@@ -26,7 +26,6 @@ fleet = load_vendored("xprobe_fleet_check", "vendor/fleet_check.py")
 
 ROOT = fleet.repo_root(__file__)
 PARENT_WORKFLOW_PIN = "main"  # 🔁 own sources follow main (2026-11-28)
-PARENT_CI_ACTION_PIN = "88260920e95c9f4a27f98c165a67969b0a67a810"
 PARENT_CI_ACTIONS = {
     ("ci.yml", "classify-changes"): 1,
     ("ci.yml", "compare-python-results"): 2,
@@ -53,11 +52,10 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
 
 def test_parent_workflow_references_use_reviewed_rollout_commit():
     refs = fleet.parent_refs(ROOT, skip=(".vendor-sync-tools",))
-    assert set(refs) == {PARENT_WORKFLOW_PIN, PARENT_CI_ACTION_PIN}
-    assert refs.count(PARENT_CI_ACTION_PIN) == sum(PARENT_CI_ACTIONS.values())
+    assert set(refs) == {PARENT_WORKFLOW_PIN}
     for (workflow, action), count in PARENT_CI_ACTIONS.items():
         text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
-        assert text.count(f"uses: {fleet.PARENT}/.github/actions/{action}@{PARENT_CI_ACTION_PIN}\n") == count
+        assert text.count(f"uses: {fleet.PARENT}/.github/actions/{action}@{PARENT_WORKFLOW_PIN}\n") == count
 
 
 def test_python_result_parity_has_one_automatic_entry():
@@ -68,19 +66,8 @@ def test_python_result_parity_has_one_automatic_entry():
     assert "Compare JUnit import results" in text
 
 
-def test_every_release_action_is_pinned_by_full_sha_with_a_version_comment(tmp_path):
-    workflows = tmp_path / ".github" / "workflows"
-    workflows.mkdir(parents=True)
-    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
-        text = path.read_text(encoding="utf-8")
-        for workflow, action in PARENT_CI_ACTIONS:
-            if path.name != workflow:
-                continue
-            prefix = f"uses: {fleet.PARENT}/.github/actions/{action}@"
-            # The test above verifies the reviewed first-party SHA directly.
-            text = text.replace(f"{prefix}{PARENT_CI_ACTION_PIN}\n", f"{prefix}main\n")
-        (workflows / path.name).write_text(text, encoding="utf-8")
-    assert ("actions/upload-artifact", "cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7.0.2") in fleet.check_actions(tmp_path)
+def test_every_release_action_is_pinned_by_full_sha_with_a_version_comment():
+    assert ("actions/upload-artifact", "cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7.0.2") in fleet.check_actions(ROOT)
 
 
 def test_no_per_tool_wrapper_and_readme_documents_the_direct_command():
@@ -116,7 +103,6 @@ def test_stdlib_runtime_and_os_test_matrix_use_python_315():
     }
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="shell-step test runs on POSIX")
 @pytest.mark.parametrize(("os_name", "run_all", "suites", "files", "coverage_gate"), [
     ("Linux", "false", '["openxml_inspection"]', [], True),
     ("macOS", "false", '["openxml_inspection","xprobe_cli"]',
@@ -127,23 +113,49 @@ def test_stdlib_runtime_and_os_test_matrix_use_python_315():
     ("Windows", "false", "bad JSON", [], True),
 ])
 def test_ci_preserves_full_coverage_and_selects_known_os_tests(os_name, run_all, suites, files, coverage_gate):
-    job = fleet.workflow_job(ROOT, "test")
-    body = job.split("- name: Test with branch coverage\n", 1)[1].split("      - name:", 1)[0]
-    script = dedent(body.split("        run: |\n", 1)[1])
-    # macOS ships Bash 3, which lacks mapfile.
-    shell_stubs = r"""uv() { printf '%s\n' "$@"; }
-mapfile() { return 127; }
-"""
-    result = subprocess.run(
-        ["bash", "-c", shell_stubs + script],
-        cwd=ROOT, check=True, capture_output=True, text=True,
-        env={**os.environ, "RUNNER_OS": os_name, "RUN_ALL": run_all, "SELECTED_SUITES": suites,
-             "XPROBE_REPOSITORY": "example/xprobe"},
+    runner = load_vendored("xprobe_ci_run_coverage_tests", "scripts/run_coverage_tests.py")
+    arguments = runner.build_pytest_args(
+        ROOT, runner_os=os_name, run_all=run_all, selected_suites=suites, repository="example/xprobe"
     )
-    arguments = result.stdout.splitlines()
     assert ("--cov-fail-under=90" in arguments) == coverage_gate
     assert [path for path in arguments if path.startswith("tests/")] == files
     assert "--junitxml=reports/junit.xml" in arguments
+    test_job = fleet.workflow_job(ROOT, "test")
+    assert "python -S scripts/run_coverage_tests.py" in test_job
+    assert "uv sync" not in test_job
+    assert "--output reports/failures.json" in test_job
+    assert "enforce-rfp: true" in fleet.workflow_job(ROOT, "actionlint")
+
+
+def test_junit_cli_output_writes_atomically_only_on_complete_import(tmp_path):
+    import xprobe
+
+    junit_xml = tmp_path / "sample.xml"
+    junit_xml.write_text(
+        '<testsuite name="s" tests="2" failures="2">'
+        '<testcase classname="c" name="a"><failure message="m1">t1</failure></testcase>'
+        '<testcase classname="c" name="b"><failure message="m2">t2</failure></testcase>'
+        '</testsuite>\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "nested/failures.json"
+    assert xprobe.main(["--junit", str(junit_xml), "--repository", "o/r", "--report-id", "r1", "--output", str(out)]) == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["truncated"] is False and len(payload["cases"]) == 2
+
+    truncated_out = tmp_path / "nested/truncated.json"
+    assert xprobe.main([
+        "--junit", str(junit_xml), "--max-matches", "1", "--output", str(truncated_out)
+    ]) == 3
+    assert not truncated_out.exists()
+
+    bad_dir = tmp_path / "as_dir"
+    bad_dir.mkdir()
+    assert xprobe.main(["--junit", str(junit_xml), "--output", str(bad_dir)]) == 2
+
+    with pytest.raises(SystemExit) as exc:
+        xprobe.main(["--output", str(out)])
+    assert exc.value.code == 2
 
 
 class BenchmarkParityTests(unittest.TestCase):
@@ -201,7 +213,7 @@ class ScriptsDescribeThemselves(unittest.TestCase):
 def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     collector = jobs["failure-identity"]
-    assert collector["needs"] == ["changes", "node", "vendor-locked", "actionlint", "test"]
+    assert collector["needs"] == ["changes", "node", "vendor-locked", "actionlint", "test", "python-result-parity"]
     assert collector["if"] == "${{ !cancelled() }}"
     assert collector["permissions"] == {"contents": "read", "actions": "read"}
     assert collector["uses"] == fleet.PARENT + "/.github/workflows/reusable-junit-identity.yml@main"

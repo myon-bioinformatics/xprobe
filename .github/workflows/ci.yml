@@ -26,13 +26,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Compare generated corpus results
-        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@88260920e95c9f4a27f98c165a67969b0a67a810
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@main
         with:
           candidate-versions: "3.12"
           case: >-
             {"script":"xprobe.py","args":["--corpus","--category","git","--seed","7","--count","3","--format","jsonl"]}
       - name: Compare JUnit import results
-        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@88260920e95c9f4a27f98c165a67969b0a67a810
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/compare-python-results@main
         with:
           candidate-versions: "3.12"
           case: >-
@@ -50,7 +50,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: classify
-        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/classify-changes@88260920e95c9f4a27f98c165a67969b0a67a810
+        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/classify-changes@main
         with:
           suite_paths: >-
             {
@@ -127,6 +127,8 @@ jobs:
     permissions:
       contents: read
     uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-actionlint.yml@main
+    with:
+      enforce-rfp: true
 
   test:
     name: pytest (${{ matrix.os }}, Python ${{ matrix.python }})
@@ -153,18 +155,13 @@ jobs:
       - name: Exercise stdlib runtime before development sync
         if: matrix.os == 'ubuntu-latest'
         run: python -S -m unittest discover -s tests -p test_xprobe.py -v
-      - name: Sync locked development environment
-        shell: bash
-        run: |
-          uv sync --locked --python "$(python -c 'import sys; print(sys.executable)')"
-          python -c "import os; from pathlib import Path; print(Path('.venv').resolve() / ('Scripts' if os.name == 'nt' else 'bin'))" >> "$GITHUB_PATH"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
       - name: Install JS readers for load_toml/load_yaml (tests only)
         run: npm ci --prefix tests/js --no-audit --no-fund
       - name: Compile artifact and CLI
-        run: python -m py_compile xprobe.py scripts/xprobe_pytest.py
+        run: python -m py_compile xprobe.py scripts/xprobe_pytest.py scripts/run_coverage_tests.py
       - name: Test with branch coverage
         env:
           FAILURE_EVIDENCE_DIR: reports/controlled-failure
@@ -172,59 +169,14 @@ jobs:
           XPROBE_REPOSITORY: ${{ github.repository }}
           RUN_ALL: ${{ needs.changes.outputs.run_all }}
           SELECTED_SUITES: ${{ needs.changes.outputs.selected_suites }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          paths=
-          if [[ "$RUN_ALL" == false && "$RUNNER_OS" != Linux ]]; then
-            paths="$(python - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          try:
-              suites = json.loads(os.environ["SELECTED_SUITES"])
-          except ValueError:
-              suites = None
-          if isinstance(suites, list) and all(
-              isinstance(name, str) and re.fullmatch(r"[a-z_]+", name) for name in suites
-          ):
-              paths = [Path("tests", f"test_{name}.py") for name in suites]
-              if all(path.is_file() for path in paths):
-                  print(*(path.as_posix() for path in paths), sep="\n")
-          PY
-            )"
-          fi
-          args=(--cov=xprobe --cov-branch --cov-report=term-missing --junitxml=reports/junit.xml)
-          # Linux always verifies the repository-wide threshold. A partial OS
-          # run measures only its selected files.
-          if [[ -z "$paths" ]]; then
-            args+=(--cov-fail-under=90)
-          else
-            while IFS= read -r path; do
-              args+=("$path")
-            done <<< "$paths"
-          fi
-          uv run --locked pytest -p scripts.xprobe_pytest \
-            --xprobe-jsonl=reports/pytest-events.jsonl --xprobe-repository="$XPROBE_REPOSITORY" \
-            "${args[@]}"
+        run: python -S scripts/run_coverage_tests.py
       - name: Collect failure identities with the shared importer
         if: always()
-        shell: bash
-        run: |
-          set +e
-          python xprobe.py --junit reports/junit.xml --repository "${{ github.repository }}" --report-id "${{ matrix.os }}-py${{ matrix.python }}-run${{ github.run_id }}-attempt${{ github.run_attempt }}" > reports/failures.json.tmp
-          status=$?
-          set -e
-          # 0 publishes failures.json. 2 is usage or invalid input (JSON on stderr).
-          # 3 is a truncated JUnit report and must not be published as complete.
-          if [ "$status" -eq 0 ]; then
-            mv reports/failures.json.tmp reports/failures.json
-          else
-            echo "xprobe JUnit import exited ${status}; failures.json was not published" >&2
-            exit "$status"
-          fi
+        run: >-
+          python -S xprobe.py --junit reports/junit.xml
+          --repository "${{ github.repository }}"
+          --report-id "${{ matrix.os }}-py${{ matrix.python }}-run${{ github.run_id }}-attempt${{ github.run_attempt }}"
+          --output reports/failures.json
       - name: Preserve test report (including failed tests)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -246,7 +198,7 @@ jobs:
           retention-days: 14
 
   failure-identity:
-    needs: [changes, node, vendor-locked, actionlint, test]
+    needs: [changes, node, vendor-locked, actionlint, test, python-result-parity]
     if: ${{ !cancelled() }}
     permissions:
       contents: read
