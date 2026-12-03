@@ -14,7 +14,6 @@ on:
       - "xprobe.py"
       - "tests/test_formal_coverage_bridge.py"
       - ".github/workflows/lean-verification.yml"
-  workflow_dispatch:
 
 permissions:
   contents: read
