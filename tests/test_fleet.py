@@ -107,9 +107,9 @@ def test_vendored_launcher_keeps_its_contract():
 
 # The runtime floor remains 3.11. Full test suites and the stdlib job use 3.15.
 def test_stdlib_runtime_and_os_test_matrix_use_python_315():
-    assert fleet.python_floor(ROOT) == ('3.11', ['3.15'])
+    assert fleet.python_floor(ROOT, job='test', workflow='ci.yml') == ('3.11', ['3.15'])
     assert ('python -S -m unittest discover -s tests -p test_xprobe.py -v'
-            in fleet.workflow_job(ROOT, 'runtime', 'runtime-compatibility.yml'))
+            in fleet.workflow_job(ROOT, 'test', 'ci.yml'))
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
     assert workflow["jobs"]["test"]["strategy"]["matrix"] == {
         "os": ["ubuntu-latest", "windows-latest", "macos-latest"], "python": ["3.15"],
@@ -225,3 +225,17 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     ]
     assert not fixture["name"].startswith("test-report-")
     assert fixture["path"] == "reports/controlled-failure/"
+
+
+def test_retired_runtime_lane_is_absorbed_by_primary_ci():
+    assert not (ROOT / ".github/workflows/runtime-compatibility.yml").exists()
+    doc = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+    assert doc["on"]["schedule"] == [{"cron": "49 21 * * *"}]
+    job = doc["jobs"]["follow-main"]
+    assert job["if"] == "github.event_name == 'schedule'"
+    assert job["uses"].endswith("/reusable-follow-main.yml@main")
+    assert job["with"]["check"] == "uv run --locked pytest -q"
+    step = next(s for s in doc["jobs"]["test"]["steps"] if s.get("name") == "Exercise stdlib runtime before development sync")
+    assert step["if"] == "matrix.os == 'ubuntu-latest'"
+    assert "continue-on-error" not in step
+    assert "test" in doc["jobs"]["failure-identity"]["needs"]
