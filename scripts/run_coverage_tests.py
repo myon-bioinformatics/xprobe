@@ -75,8 +75,8 @@ def main(argv: list[str] | None = None) -> int:
         repository=args.repository,
     )
     cli_args = _load_cli_args()
-    result = cli_args.run_command(argv_cmd, cwd=ROOT, capture=False)
-    return result.returncode
+    result = cli_args.run_command(cli_args.Command(argv_cmd), cwd=ROOT, capture=False)
+    return 0 if result.returncode is None else result.returncode
 
 
 if __name__ == "__main__":
