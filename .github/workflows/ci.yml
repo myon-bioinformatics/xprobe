@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "49 21 * * *"  # Existing follow-main schedule.
 
 permissions:
   contents: read
@@ -151,6 +153,9 @@ jobs:
           # Pull requests restore the cache and never write it; only main saves it.
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           prune-cache: true
+      - name: Exercise stdlib runtime before development sync
+        if: matrix.os == 'ubuntu-latest'
+        run: python -S -m unittest discover -s tests -p test_xprobe.py -v
       - name: Sync locked development environment
         shell: bash
         run: |
@@ -256,3 +261,12 @@ jobs:
       expected-reports: '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-macos-latest-py3.15/junit.xml"]'
       artifact-pattern: "test-report-*"
       output-artifact: failure-identity
+
+  follow-main:
+    if: github.event_name == 'schedule'
+    uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-follow-main.yml@main
+    permissions:
+      contents: write
+    with:
+      node-version: "26"
+      check: uv run --locked pytest -q
