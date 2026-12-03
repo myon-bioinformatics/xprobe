@@ -207,3 +207,17 @@ jobs:
           path: reports/
           if-no-files-found: error
           retention-days: 14
+
+  failure-identity:
+    needs: [changes, node, vendor-locked, actionlint, test]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
+    uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-junit-identity.yml@main
+    with:
+      producer-failed: ${{ contains(needs.*.result, 'failure') }}
+      commit-sha: ${{ github.sha }}
+      expected-reports: '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-macos-latest-py3.15/junit.xml"]'
+      artifact-pattern: "test-report-*"
+      output-artifact: failure-identity

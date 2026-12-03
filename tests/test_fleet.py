@@ -187,3 +187,21 @@ class ScriptsDescribeThemselves(unittest.TestCase):
 
     def test_no_top_level_vendor_package_imports(self):
         assert fleet.check_no_vendor_package_imports(ROOT) == []
+
+
+def test_shared_failure_handoff_reuses_actual_test_report_matrix():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    collector = jobs["failure-identity"]
+    assert collector["needs"] == ["changes", "node", "vendor-locked", "actionlint", "test"]
+    assert collector["if"] == "${{ !cancelled() }}"
+    assert collector["permissions"] == {"contents": "read", "actions": "read"}
+    assert collector["uses"] == fleet.PARENT + "/.github/workflows/reusable-junit-identity.yml@main"
+    inputs = collector["with"]
+    assert inputs["producer-failed"] == "${{ contains(needs.*.result, 'failure') }}"
+    assert inputs["commit-sha"] == "${{ github.sha }}"
+    assert inputs["artifact-pattern"] == "test-report-*"
+    matrix = jobs["test"]["strategy"]["matrix"]
+    assert json.loads(inputs["expected-reports"]) == [
+        f"test-report-{os_name}-py{version}/junit.xml"
+        for os_name in matrix["os"] for version in matrix["python"]
+    ]
