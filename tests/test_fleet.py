@@ -28,8 +28,8 @@ ROOT = fleet.repo_root(__file__)
 PARENT_WORKFLOW_PIN = "main"  # 🔁 own sources follow main (2026-11-28)
 PARENT_CI_ACTION_PIN = "88260920e95c9f4a27f98c165a67969b0a67a810"
 PARENT_CI_ACTIONS = {
-    "ci.yml": ("classify-changes", 1),
-    "python-result-parity.yml": ("compare-python-results", 2),
+    ("ci.yml", "classify-changes"): 1,
+    ("ci.yml", "compare-python-results"): 2,
 }
 ACCEPTED = {
     "vendor/cli_args.py",
@@ -54,10 +54,18 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
 def test_parent_workflow_references_use_reviewed_rollout_commit():
     refs = fleet.parent_refs(ROOT, skip=(".vendor-sync-tools",))
     assert set(refs) == {PARENT_WORKFLOW_PIN, PARENT_CI_ACTION_PIN}
-    assert refs.count(PARENT_CI_ACTION_PIN) == sum(count for _, count in PARENT_CI_ACTIONS.values())
-    for workflow, (action, count) in PARENT_CI_ACTIONS.items():
+    assert refs.count(PARENT_CI_ACTION_PIN) == sum(PARENT_CI_ACTIONS.values())
+    for (workflow, action), count in PARENT_CI_ACTIONS.items():
         text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
         assert text.count(f"uses: {fleet.PARENT}/.github/actions/{action}@{PARENT_CI_ACTION_PIN}\n") == count
+
+
+def test_python_result_parity_has_one_automatic_entry():
+    assert not (ROOT / ".github/workflows/python-result-parity.yml").exists()
+    text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert text.count('candidate-versions: "3.12"') == 2
+    assert "Compare generated corpus results" in text
+    assert "Compare JUnit import results" in text
 
 
 def test_every_release_action_is_pinned_by_full_sha_with_a_version_comment(tmp_path):
@@ -65,8 +73,9 @@ def test_every_release_action_is_pinned_by_full_sha_with_a_version_comment(tmp_p
     workflows.mkdir(parents=True)
     for path in (ROOT / ".github" / "workflows").glob("*.yml"):
         text = path.read_text(encoding="utf-8")
-        if path.name in PARENT_CI_ACTIONS:
-            action, _ = PARENT_CI_ACTIONS[path.name]
+        for workflow, action in PARENT_CI_ACTIONS:
+            if path.name != workflow:
+                continue
             prefix = f"uses: {fleet.PARENT}/.github/actions/{action}@"
             # The test above verifies the reviewed first-party SHA directly.
             text = text.replace(f"{prefix}{PARENT_CI_ACTION_PIN}\n", f"{prefix}main\n")
