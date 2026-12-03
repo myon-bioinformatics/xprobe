@@ -2824,9 +2824,11 @@ def hidden_text_scan(roots=(".",), *, kinds=None, min_severity="medium", max_fil
             "skipped": skipped, "truncated": truncated, "counts": counts, "findings": findings}
 
 
-def _junit_cli(path, *, max_bytes, max_cases, repository, commit_sha, report_id):
+def _junit_cli(path, *, max_bytes, max_cases, repository, commit_sha, report_id, output=None):
     """Import a local JUnit file and preserve the JSON/exit contract in both CLIs."""
+    import os
     import sys
+    import tempfile
 
     def failure(code, error, status, message=None):
         payload = {"ok": False, "code": code, "error": error, "exit": status}
@@ -2849,10 +2851,29 @@ def _junit_cli(path, *, max_bytes, max_cases, repository, commit_sha, report_id)
     except (ValueError, LookupError) as error:
         return failure("invalid_input" if isinstance(error, ValueError) else "lookup",
                        type(error).__name__, 2)
-    print(json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2))
+    encoded = json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2) + "\n"
     if report["truncated"]:
+        if output is None:
+            sys.stdout.write(encoded)
         return failure("truncated", "truncated", 3,
-                       "JUnit case limit reached; partial report is on stdout")
+                       "JUnit case limit reached; partial report was not published" if output is not None
+                       else "JUnit case limit reached; partial report is on stdout")
+    if output is not None:
+        dest = Path(output)
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    stream.write(encoded)
+                os.replace(tmp, dest)
+            except BaseException:
+                os.unlink(tmp)
+                raise
+        except OSError as error:
+            return failure("io_error", type(error).__name__, 2)
+        return 0
+    sys.stdout.write(encoded)
     return 0
 
 
@@ -3025,6 +3046,8 @@ def main(argv=None):
     parser.add_argument("--repository", help="Explicit owner/name for --junit provenance")
     parser.add_argument("--commit-sha", help="Full commit SHA for --junit provenance")
     parser.add_argument("--report-id", help="Unique job/report identity for --junit (default: junit)")
+    parser.add_argument("--output", metavar="FILE",
+                        help="Atomically write complete --junit JSON to FILE on exit 0 only (never on error/truncation)")
     modes.add_argument("--annotate-junit", metavar="FILE", help="Print ::error workflow commands for failed JUnit testcases")
     modes.add_argument("--emoji", action="store_true", help="Emoji used under --root: counts, spellings, files")
     modes.add_argument("--emoji-find", metavar="WORDS", help="Emoji whose Unicode name has these words (e.g. 'house', 'flag jp')")
@@ -3068,9 +3091,10 @@ def main(argv=None):
     if args.junit is not None:
         return _junit_cli(args.junit, max_bytes=args.max_bytes, max_cases=args.max_matches,
                           repository=args.repository, commit_sha=args.commit_sha,
-                          report_id=args.report_id if args.report_id is not None else "junit")
-    if any(v is not None for v in (args.repository, args.commit_sha, args.report_id)):
-        parser.error("--repository, --commit-sha and --report-id require --junit")
+                          report_id=args.report_id if args.report_id is not None else "junit",
+                          output=args.output)
+    if any(v is not None for v in (args.repository, args.commit_sha, args.report_id, args.output)):
+        parser.error("--repository, --commit-sha, --report-id and --output require --junit")
     if args.python_code_call and not args.retired_import:
         parser.error("--python-code-call requires --retired-import")
     roots = args.root or ["."]
