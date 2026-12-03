@@ -204,6 +204,31 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-report-${{ matrix.os }}-py${{ matrix.python }}
-          path: reports/
+          path: |
+            reports/junit.xml
+            reports/failures.json
+            reports/pytest-events.jsonl
           if-no-files-found: error
           retention-days: 14
+      - name: Preserve controlled-failure fixture evidence separately
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: controlled-failure-${{ matrix.os }}-py${{ matrix.python }}
+          path: reports/controlled-failure/
+          if-no-files-found: warn
+          retention-days: 14
+
+  failure-identity:
+    needs: [changes, node, vendor-locked, actionlint, test]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
+    uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-junit-identity.yml@main
+    with:
+      producer-failed: ${{ contains(needs.*.result, 'failure') }}
+      commit-sha: ${{ github.sha }}
+      expected-reports: '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-macos-latest-py3.15/junit.xml"]'
+      artifact-pattern: "test-report-*"
+      output-artifact: failure-identity
