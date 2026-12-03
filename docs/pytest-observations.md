@@ -26,7 +26,7 @@ it does not replace the child or outer pytest exit status.
 
 CI sets `FAILURE_EVIDENCE_DIR=reports/controlled-failure` to retain the
 controlled child's raw XML, native JSONL, compact failure JSONL and validated
-receipt alongside the ordinary reports in the always-uploaded Actions artifact.
+receipt in a separate Actions artifact. The shared collector reads only the ordinary test-report artifacts.
 The child's expected nonzero result is asserted by the outer regression, so
 outer CI remains green when that regression passes. An unexpected outer failure
 still fails the test step; the always-run importer cannot green it. Missing

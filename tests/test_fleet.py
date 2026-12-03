@@ -205,3 +205,14 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
         f"test-report-{os_name}-py{version}/junit.xml"
         for os_name in matrix["os"] for version in matrix["python"]
     ]
+
+    uploads = {step["name"]: step["with"] for step in jobs["test"]["steps"]
+               if step.get("uses", "").startswith("actions/upload-artifact@")}
+    actual = uploads["Preserve test report (including failed tests)"]
+    fixture = uploads["Preserve controlled-failure fixture evidence separately"]
+    assert actual["name"].startswith("test-report-")
+    assert actual["path"].splitlines() == [
+        "reports/junit.xml", "reports/failures.json", "reports/pytest-events.jsonl"
+    ]
+    assert not fixture["name"].startswith("test-report-")
+    assert fixture["path"] == "reports/controlled-failure/"
