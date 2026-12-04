@@ -163,3 +163,47 @@ class OpenXmlInspection(unittest.TestCase):
             zipfile_out.writestr("ppt/presentation.xml", b"<presentation/>")
         with self.assertRaises(ValueError):
             xprobe.inspect_openxml(duplicate.getvalue())
+
+
+class XmlInventory(unittest.TestCase):
+    def test_namespace_mixed_content_without_values(self):
+        raw = ('<?before ok?><r xmlns="urn:r" xmlns:a="urn:a" a:secret="hidden">'
+               '<a:item id="1"/>前&amp;後<a:item id="2"><![CDATA[中]]></a:item>'
+               '<item xmlns="urn:other"/>終<!--note--></r>').encode("utf-8")
+        report = xprobe.xml_inventory(raw)
+        self.assertEqual(report["root"], "{urn:r}r")
+        self.assertEqual(report["elements"], {"{urn:a}item": 2, "{urn:other}item": 1, "{urn:r}r": 1})
+        self.assertEqual(report["attributes"], {"id": 2, "{urn:a}secret": 1})
+        self.assertEqual(report["text_nodes"], 2)
+        self.assertEqual(report["mixed_content_elements"], 1)
+        self.assertEqual(report["cdata_nodes"], 1)
+        self.assertEqual(report["comments"], 1)
+        self.assertEqual(report["processing_instructions"], 1)
+        self.assertEqual(report["namespaces"], [
+            {"name": "xmlns", "uri": "urn:other"}, {"name": "xmlns", "uri": "urn:r"},
+            {"name": "xmlns:a", "uri": "urn:a"}])
+        for value in ("hidden", "note", "前", "中"):
+            self.assertNotIn(value, json.dumps(report, ensure_ascii=False))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.xml"
+            path.write_bytes(raw)
+            cmd = [sys.executable, "-S", str(Path(xprobe.__file__)), "--xml-inventory"]
+            for source, data in ((str(path), None), ("-", raw)):
+                proc = subprocess.run(cmd + [source], input=data, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout), report)
+
+    def test_xml_inventory_invalid_and_limits(self):
+        for raw in (b'<x><y></x>', b'<p:x/>', b'<x a="1" a="2"/>',
+                    b'<!DOCTYPE x [<!ENTITY e "x">]><x>&e;</x>',
+                    b'<!DOCTYPE x SYSTEM "file:///etc/passwd"><x/>',
+                    b'<x/>\x00', b'\xff'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                xprobe.xml_inventory(raw)
+        for kwargs in ({"max_bytes": 2}, {"max_depth": 1}, {"max_nodes": 2}, {"max_nodes": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                xprobe.xml_inventory(b'<x><y/>text</x>', **kwargs)
+        proc = subprocess.run([sys.executable, "-S", str(Path(xprobe.__file__)),
+                               "--xml-inventory", "-"], input=b'<bad>', capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stdout, b"")
