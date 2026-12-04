@@ -203,3 +203,140 @@ def test_combined_mutated_byte_limit(tmp_path):
         relocation_probe(tmp_path, {"a.py": "a.py", "b.py": "b.py"},
                          observe=lambda *_: b"", max_bytes=12,
                          python_renames={"a.py": {"a": "long"}})
+
+
+def test_deletion_trial_detects_real_consumer_dependencies(tmp_path):
+    import sys
+    from scripts.xprobe_support import load_vendored
+
+    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    files = dict.fromkeys(("canonical.py", "legacy.py", "consumer.py"))
+    files = {name: name for name in files}
+    originals = {
+        "canonical.py": b"def calculate():\n    return 42\n",
+        "legacy.py": b"from canonical import calculate\n",
+        "consumer.py": b"from legacy import calculate\nprint(calculate())\n",
+    }
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+    roots = []
+
+    def observe(workspace, placements):
+        roots.append(workspace)
+        if len(roots) % 2 == 0:
+            assert "legacy.py" not in placements
+            assert not (workspace / "legacy.py").exists()
+        return cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["consumer.py"]))),
+            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096,
+        ).stdout
+
+    result = relocation_probe(tmp_path, files, observe=observe, delete_files=["legacy.py"])
+    assert result["schema"] == "xprobe-deletion/1"
+    assert result["status"] == "deletion_failed"
+    assert result["error_type"] == "CalledProcessError"
+    assert result["candidate_sha256"] is None
+    assert result["deleted_files"] == ["legacy.py"]
+    assert result["deleted_definitions"] == {}
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+
+    (tmp_path / "consumer.py").write_bytes(b"from canonical import calculate\nprint(calculate())\n")
+    result = relocation_probe(tmp_path, files, observe=observe, delete_files=["legacy.py"])
+    assert result["status"] == "pass"
+    assert result["baseline_sha256"] == result["candidate_sha256"]
+    assert all(not root.exists() for root in roots)
+
+
+def test_delete_definitions_preserves_encoding_and_unrelated_ast(tmp_path):
+    source_bytes = (
+        b"# coding: latin-1\r\n"
+        b"def deco(fn): return fn\r\n"
+        b"@(\r\n    deco\r\n)\r\n"
+        b"def old(): return '\xe9'\r\n"
+        b"async def abandoned(): return 1\r\n"
+        b"class OldClass: pass\r\n"
+        b"def keep(): return '\xe9'\r\n"
+    )
+    path = tmp_path / "provider.py"
+    path.write_bytes(source_bytes)
+    seen = []
+
+    def observe(root, placements):
+        data = placements["provider.py"].read_bytes()
+        seen.append(data)
+        return b"same"
+
+    result = relocation_probe(tmp_path, {"provider.py": "provider.py"}, observe=observe,
+                              python_deletions={"provider.py": ["old", "abandoned", "OldClass"]})
+    assert result["status"] == "pass"
+    assert result["deleted_definitions"] == {"provider.py": ["OldClass", "abandoned", "old"]}
+    assert seen[0] == source_bytes == path.read_bytes()
+    assert seen[1] == (b"# coding: latin-1\r\ndef deco(fn): return fn\r\n"
+                       + b"\r\n" * 6 + b"def keep(): return '\xe9'\r\n")
+
+
+def test_definition_deletion_exposes_hidden_reference_and_output_change(tmp_path):
+    provider = tmp_path / "provider.py"
+    provider.write_text("def old(): return 42\ndef keep(): return 7\n")
+    files = {"provider.py": "provider.py"}
+
+    def observe(root, placements):
+        namespace = {}
+        exec(compile(placements["provider.py"].read_bytes(), "provider.py", "exec"), namespace)
+        return str(namespace["old"]()).encode()
+
+    result = relocation_probe(tmp_path, files, observe=observe,
+                              python_deletions={"provider.py": ["old"]})
+    assert result["status"] == "deletion_failed"
+    assert result["error_type"] == "KeyError"
+    result = relocation_probe(tmp_path, files, observe=lambda root, p: p["provider.py"].read_bytes(),
+                              python_deletions={"provider.py": ["old"]})
+    assert result["status"] == "output_changed"
+    assert result["baseline_sha256"] != result["candidate_sha256"]
+
+
+@pytest.mark.parametrize("options", [
+    {"delete_files": []}, {"delete_files": "legacy.py"},
+    {"delete_files": ["unknown.py"]}, {"delete_files": ["legacy.py", "legacy.py"]},
+    {"delete_files": ["legacy.py", "keep.py"]},
+    {"delete_files": ["legacy.py"], "python_renames": {"keep.py": {"keep": "new"}}},
+    {"python_deletions": {}}, {"python_deletions": {"unknown.py": ["old"]}},
+    {"python_deletions": {"legacy.py": []}}, {"python_deletions": {"legacy.py": ["missing"]}},
+    {"python_deletions": {"legacy.py": ["old", "old"]}},
+    {"delete_files": ["legacy.py"], "python_deletions": {"legacy.py": ["old"]}},
+])
+def test_bad_deletion_manifest(tmp_path, options):
+    (tmp_path / "legacy.py").write_text("def old(): pass\n")
+    (tmp_path / "keep.py").write_text("def keep(): pass\n")
+    with pytest.raises(ValueError):
+        relocation_probe(tmp_path, {"legacy.py": "legacy.py", "keep.py": "keep.py"},
+                         observe=lambda *_: pytest.fail("invalid plan ran"), **options)
+
+
+def test_deletion_rejects_relocation_and_ambiguous_definitions(tmp_path):
+    (tmp_path / "legacy.py").write_text("def old(): pass\ndef old(): pass\n")
+    (tmp_path / "keep.py").write_text("def keep(): pass\n")
+    with pytest.raises(ValueError, match="identity layout"):
+        relocation_probe(tmp_path, {"legacy.py": "moved.py", "keep.py": "keep.py"},
+                         observe=lambda *_: b"", delete_files=["legacy.py"])
+    with pytest.raises(ValueError, match="one top-level"):
+        relocation_probe(tmp_path, {"legacy.py": "legacy.py"},
+                         observe=lambda *_: b"", python_deletions={"legacy.py": ["old"]})
+
+
+def test_deletion_baseline_failure_is_inconclusive(tmp_path):
+    (tmp_path / "legacy.py").write_bytes(b"legacy")
+    (tmp_path / "keep.py").write_bytes(b"keep")
+    calls = []
+
+    def observe(root, placements):
+        calls.append(root)
+        raise RuntimeError("private detail")
+
+    result = relocation_probe(tmp_path, {"legacy.py": "legacy.py", "keep.py": "keep.py"},
+                              observe=observe, delete_files=["legacy.py"])
+    assert result["status"] == "baseline_failed"
+    assert result["candidate_sha256"] is None
+    assert result["deleted_files"] == ["legacy.py"]
+    assert len(calls) == 1 and not calls[0].exists()
+    assert "private detail" not in str(result)
