@@ -182,13 +182,10 @@ Use the same bounded scanner with `fingerprint_mode="renamed"` or:
 python -S xprobe.py --duplicate-symbols --duplicate-fingerprint renamed --root ../consumer --root ../provider --exclude-dir vendor --exclude-dir tests --exclude-dir docs --max-matches 10000
 ```
 
-This explicit mode ignores definition docstrings and normalizes definition
-names, arguments and assigned identifiers consistently before hashing.
-External names not declared in the definition, attribute names, keyword
-labels, literal values, operators and AST node kinds remain in the fingerprint.
-Names are normalized without resolving lexical scope, imports, global/nonlocal
-declarations or dynamic members. Both modes report the fingerprint mode and
-interpreter version. Renamed matches are candidates for ownership review,
+This mode uses the [scope-aware normalization described below](#scope-aware-renamed-fingerprints).
+Both modes report the fingerprint mode and interpreter version. Literal values,
+operators, keyword labels, attributes and external references remain in the
+fingerprint; unsupported binding structures are explicitly exact-only. Renamed matches are candidates for ownership review,
 not proof of equivalent behavior, a required dependency, or permission to
 delete. Different algorithms with the same outputs can remain undetected.
 Confirm the responsible provider and real consumer behavior before adding
@@ -206,3 +203,28 @@ provider. Finally the removed clone leaves a clean scan (exit 0). The test
 does not establish general semantic equivalence or prove all other consumers
 are independent; it validates the detection-to-retirement mechanism with a
 controlled, reproducible counterexample.
+
+### Scope-aware renamed fingerprints
+
+The existing renamed fingerprint now uses the Python compiler's lexical
+symbol table for supported module-level function definitions. Parameters and
+ordinary assigned locals are normalized by binding, not file-wide spelling.
+Comprehensions have separate lexical frames; their first iterable is evaluated
+in the surrounding frame. External names, imported names, attributes,
+defaults, decorators, annotations and constants are retained. This is a
+candidate detector, not a proof of behavior, keyword API or reflective
+equivalence.
+
+Nested definitions/closures, classes, lambdas, generic definitions, local
+annotations, assignment expressions and special binders are exact-only until
+their binding semantics are supported. The report distinguishes
+`fingerprint_kind` (`scope_normalized` or `exact_only`), per-scan counts,
+and `normalization_complete`. In renamed mode CLI exit 2 also covers
+incomplete normalization, even when the source scan itself is complete.
+Exact-only matches can still appear in the groups. Narrow the declared
+symbol scope for a conclusive renamed-fingerprint experiment; do not
+interpret an incomplete report as absence of duplicates.
+
+Use existing mutation and acceptance probes to validate any actual removal.
+Digests for renamed mode are intentionally changed; compare new results
+under a fixed xprobe revision and Python AST grammar.

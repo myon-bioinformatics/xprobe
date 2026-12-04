@@ -813,3 +813,68 @@ def test_detection_metrics_rejects_inconsistent_receipts_and_counts_unselected()
         xprobe.detection_metrics(evidence["cases"], manual_findings=[
             {"id": "manual", "prior_scan": "missed", "regression_id": "normal-0"},
         ])
+
+
+def test_scope_normalized_fingerprint_distinguishes_outer_and_comprehension_names():
+    def digest(source):
+        row, = xprobe.python_symbols(source, fingerprint=True, fingerprint_mode="renamed")
+        assert row["fingerprint_kind"] == "scope_normalized"
+        return row["ast_sha256"]
+
+    # Same local spelling in two different scopes can be independently renamed.
+    assert digest("def f(x): return [x for x in x], x") == digest(
+        "def g(items): return [element for element in items], items")
+    # A comprehension target cannot bind the outer reference.
+    assert digest("def f(items): return [x for x in items], x") != digest(
+        "def g(items): return [y for y in items], y")
+    assert digest("def f(items): return [x for x in items if x]") != digest(
+        "def g(items): return [x for x in items if items]")
+    assert digest("def f(x): return [(x, y) for x in x for y in x]") == digest(
+        "def g(items): return [(a, b) for a in items for b in a]")
+    assert digest("def f(x): return {x: y for x in x for y in x}") == digest(
+        "def g(items): return {a: b for a in items for b in a}")
+    assert digest("def f(x): return (x for x in x)") == digest(
+        "def g(items): return (a for a in items)")
+    assert digest("def f(x): return {x for x in x}") == digest(
+        "def g(items): return {a for a in items}")
+
+
+def test_scope_normalized_fingerprint_preserves_external_signature_and_imports():
+    def digest(source):
+        row, = xprobe.python_symbols(source, fingerprint=True, fingerprint_mode="renamed")
+        assert row["fingerprint_kind"] == "scope_normalized"
+        return row["ast_sha256"]
+
+    assert digest("def f(x=external):\n external = 1\n return x + external") != digest(
+        "def g(x=other):\n other = 1\n return x + other")
+    assert digest("@decorate\ndef f(x: External): return x") != digest(
+        "@decorate\ndef g(y: Other): return y")
+    assert digest("def f():\n import os as m\n return m.name") != digest(
+        "def g():\n import sys as m\n return m.name")
+    assert digest("def f():\n global value\n value = 1\n return value") != digest(
+        "def g():\n global other\n other = 1\n return other")
+
+
+@pytest.mark.parametrize("source", [
+    "def f():\n def inner(): return 1\n return inner()",
+    "def f(): return lambda x: x",
+    "def f(x): return (y := x)",
+    "def f():\n x: int = 1\n return x",
+    "def f(x):\n match x:\n  case {'value': y}: return y",
+    "class C:\n def method(self): return 1",
+    "def f():\n try: pass\n except Exception as e: return e",
+    "def f(x): return [1 for x.value in x]",
+])
+def test_scope_fingerprint_discloses_unsupported_definitions(source, tmp_path, capsys):
+    rows = xprobe.python_symbols(source, fingerprint=True, fingerprint_mode="renamed")
+    assert rows and all(row["fingerprint_kind"] == "exact_only" for row in rows)
+    (tmp_path / "a.py").write_text(source, encoding="utf-8")
+    args = ["--duplicate-symbols", "--root", str(tmp_path), "--duplicate-fingerprint", "renamed",
+            "--symbol-kind", "function", "--symbol-kind", "class"]
+    assert xprobe.main(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["complete"] and not report["normalization_complete"]
+    assert report["scans"][0]["exact_only"] == len(rows)
+    assert xprobe.main(args + ["--brief"]) == 2
+    assert "exact-only definitions" in capsys.readouterr().err
+
