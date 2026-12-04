@@ -399,18 +399,18 @@ without them a `RuntimeError` says what is missing. Text goes through stdin to a
 script; nothing in the input is evaluated.
 
 `xprobe.py` remains one file. Only YAML loading needs Node 26+.
-When `vendor/njs_launch.py` is already beside the script, that sibling launcher is used;
-a copy of `xprobe.py` alone uses an inlined stdlib launcher and does not need the helper.
-Search and the other commands do not spawn Node. `python xprobe.py --load` exits 2 and
-writes the Node 26+ message to stderr when Node or the reader package is missing.
+YAML requires the canonical, pinned `vendor/njs_launch.py` relative to the script.
+If copying `xprobe.py`, include that provider and its license for YAML use; no second launcher is embedded.
+Search, TOML, JUnit and other non-Node commands still work from the single file.
+`python xprobe.py --load yaml` exits 2 with a diagnostic when the launcher, Node or reader package is missing.
 
 ```sh
 python xprobe.py --load yaml .github/workflows/ci.yml    # JSON on stdout
 python xprobe.py --load toml pyproject.toml
 ```
 
-`tests/test_load_config.py` mirrors both against `tomllib` and PyYAML on this
-repository's own workflows.
+`tests/test_load_config.py` verifies native TOML values, YAML parity with PyYAML,
+and the canonical launcher dependency boundary.
 
 ## CI helpers: annotations, portability, several roots (0.4)
 
@@ -593,9 +593,8 @@ xprobe. CI pins checkout v7.0.1,
 setup-node v7.2.0, setup-uv v10.4.1, and upload-artifact v7
 by full commit SHA (or major tag for upload-artifact), and uses the latest uv.
 Python for CI comes from setup-uv (`actions/setup-python` is not used).
-``load_yaml`` requires Node 26+. The canonical
-``xprobe.py`` spawns that Node with the standard library and does not require
-``vendor/njs_launch.py`` when the file is copied alone. Setup actions using
+``load_yaml`` requires Node 26+ and the canonical ``vendor/njs_launch.py``.
+The standalone non-Node commands do not require that file. Setup actions using
 Node 24 require runner 2.327.1 or newer (GitHub-hosted runners are used).
 
 ## Focused test discovery
