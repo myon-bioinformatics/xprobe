@@ -85,7 +85,7 @@ def _local_rename_sites(source, tree, original, names, scope):
     if getattr(node, "type_params", ()) or table.get_children():
         raise ValueError("scoped rename does not support nested or generic scopes")
     nested = (*definitions, ast.ClassDef, ast.Lambda, ast.ListComp, ast.SetComp,
-              ast.DictComp, ast.GeneratorExp, ast.TypeAlias)
+              ast.DictComp, ast.GeneratorExp, getattr(ast, "TypeAlias", ()))
     parts = [part for statement in node.body for part in ast.walk(statement)]
     if any(isinstance(part, nested) for part in parts):
         raise ValueError("scoped rename does not support nested or generic scopes")
@@ -1092,7 +1092,7 @@ def _scope_normalized_definition(node, table):
     # assignment expressions (including the outer binding of a walrus in a
     # comprehension). These remain explicitly exact-only.
     unsupported = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
-                   ast.TypeAlias, ast.AnnAssign, ast.NamedExpr, ast.Nonlocal)
+                   getattr(ast, "TypeAlias", ()), ast.AnnAssign, ast.NamedExpr, ast.Nonlocal)
     for statement in node.body:
         for part in ast.walk(statement):
             if (isinstance(part, unsupported)
@@ -1265,24 +1265,219 @@ def _python_dotted_name(node):
     return ""
 
 
-def python_call_references(source, *, names, argument_patterns=()):
+def _python_import_calls(source, tree):
+    """Resolve stable imports in ordinary compiler-classified lexical scopes."""
+    import sys
+
+    module = _python_scope_table(source)
+    parents, imports, calls, wildcards = {module: None}, {}, [], set()
+    eager_annotations = sys.version_info < (3, 14) and not any(
+        isinstance(node, ast.ImportFrom) and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names) for node in tree.body)
+
+    def private_name(name, context):
+        if context and name.startswith("__") and not name.endswith("__"):
+            context = context.lstrip("_")
+            if context:
+                return "_" + context + name
+        return name
+
+    def owner(scope, name, in_comprehension):
+        try:
+            symbol = scope.lookup(name)
+        except KeyError:
+            return None
+        if scope is module or symbol.is_global():
+            return module
+        if symbol.is_local() and not (in_comprehension and scope.get_type() == "class"):
+            return scope
+        parent = parents[scope]
+        while parent is not None:
+            # Methods and comprehensions do not close over class namespaces.
+            if parent.get_type() != "class":
+                try:
+                    if parent.lookup(name).is_local():
+                        return parent
+                except KeyError:
+                    pass
+            parent = parents[parent]
+        return None
+
+    class Visitor(ast.NodeVisitor):
+        scope = module
+        shadowed = frozenset()
+        in_comprehension = False
+        private = ""
+        suppress_calls = False
+
+        def enter(self, node, name, body, kind="function"):
+            candidates = [child for child in self.scope.get_children()
+                          if child not in parents and child.get_name() == name
+                          and child.get_lineno() == node.lineno and child.get_type() == kind]
+            if not candidates:
+                raise ValueError(f"unsupported import-resolution scope: {name}:{node.lineno}")
+            previous = self.scope
+            self.scope = candidates[0]
+            parents[self.scope] = previous
+            for part in body:
+                self.visit(part)
+            self.scope = previous
+
+        def visit_Import(self, node):
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                target = alias.name if alias.asname else name
+                imports.setdefault(self.scope, {}).setdefault(private_name(name, self.private), set()).add(target)
+
+        def visit_ImportFrom(self, node):
+            for alias in node.names:
+                if alias.name == "*":
+                    wildcards.add(self.scope)
+                    continue
+                name = alias.asname or alias.name
+                target = (node.module + "." + alias.name
+                          if not node.level and node.module else None)
+                imports.setdefault(self.scope, {}).setdefault(private_name(name, self.private), set()).add(target)
+
+        def visit_Call(self, node):
+            if not self.suppress_calls:
+                calls.append((node, self.scope, self.shadowed, self.in_comprehension, self.private))
+            self.generic_visit(node)
+
+        def annotation(self, node):
+            if eager_annotations and node is not None:
+                previous = self.suppress_calls
+                self.suppress_calls = True
+                self.visit(node)
+                self.suppress_calls = previous
+
+        def visit_FunctionDef(self, node):
+            for part in (*node.args.defaults, *node.args.kw_defaults):
+                if part is not None:
+                    self.visit(part)
+            args = node.args
+            for arg in (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg):
+                if arg is not None:
+                    self.annotation(arg.annotation)
+            self.annotation(node.returns)
+            for decorator in node.decorator_list:
+                self.visit(decorator)
+            self.enter(node, node.name, node.body)
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_ClassDef(self, node):
+            for part in (*node.bases, *node.keywords, *node.decorator_list):
+                self.visit(part)
+            previous = self.private
+            self.private = node.name
+            self.enter(node, node.name, node.body, "class")
+            self.private = previous
+
+        def visit_Lambda(self, node):
+            for part in (*node.args.defaults, *node.args.kw_defaults):
+                if part is not None:
+                    self.visit(part)
+            self.enter(node, "lambda", (node.body,))
+
+        def comprehension(self, node, name, values):
+            first, *rest = node.generators
+            self.visit(first.iter)
+            body = [first.target, *first.ifs, *rest, *values]
+            previous = self.shadowed, self.in_comprehension
+            self.shadowed = self.shadowed | {
+                private_name(target.id, self.private)
+                for generator in node.generators for target in ast.walk(generator.target)
+                if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)
+            }
+            self.in_comprehension = True
+            if name == "genexpr" or any(child.get_name() == name and child.get_lineno() == node.lineno
+                                       for child in self.scope.get_children()):
+                self.enter(node, name, body)
+            else:
+                # Python 3.12+ inlines ordinary comprehensions in the compiler table.
+                for part in body:
+                    self.visit(part)
+            self.shadowed, self.in_comprehension = previous
+
+        def visit_ListComp(self, node):
+            self.comprehension(node, "listcomp", (node.elt,))
+
+        def visit_SetComp(self, node):
+            self.comprehension(node, "setcomp", (node.elt,))
+
+        def visit_DictComp(self, node):
+            self.comprehension(node, "dictcomp", (node.key, node.value))
+
+        def visit_GeneratorExp(self, node):
+            self.comprehension(node, "genexpr", (node.elt,))
+
+        def visit_AnnAssign(self, node):
+            self.visit(node.target)
+            self.annotation(node.annotation)
+            if node.value is not None:
+                self.visit(node.value)
+
+        def visit_TypeAlias(self, node):
+            raise ValueError("type-alias scopes are not supported by import resolution")
+
+    Visitor().visit(tree)
+    rebound = {(owner(scope, symbol.get_name(), False), symbol.get_name())
+               for scope in parents if scope is not module for symbol in scope.get_symbols()
+               if (symbol.is_declared_global() or symbol.is_nonlocal())
+               and (symbol.is_assigned() or symbol.is_imported() or symbol.is_namespace())}
+    result = {}
+    for node, scope, shadowed, in_comprehension, context in calls:
+        spelling = _python_dotted_name(node.func)
+        name, _, suffix = spelling.partition(".")
+        name = private_name(name, context)
+        if name in shadowed:
+            continue
+        binding = owner(scope, name, in_comprehension)
+        if binding is None or binding in wildcards or (binding, name) in rebound:
+            continue
+        try:
+            symbol = binding.lookup(name)
+        except KeyError:
+            continue
+        targets = imports.get(binding, {}).get(name, ())
+        if (not symbol.is_imported() or symbol.is_assigned() or symbol.is_parameter()
+                or symbol.is_namespace() or len(targets) != 1 or None in targets):
+            continue
+        suffix = ".".join(private_name(part, context) for part in suffix.split("."))
+        result[node] = next(iter(targets)) + ("." + suffix if suffix else "")
+    return result
+
+
+def python_call_references(source, *, names, argument_patterns=(), resolve_imports=False):
     """Find explicitly named Python calls and selected argument string constants.
 
     Names are exact lexical dotted spellings, not resolved bindings. Optional
     globs select constants inside argument expressions, including nested path
     construction. Report only matching constants, not entire expressions.
     A match is a review candidate, not proof of a resolved path or duplicate
-    behavior. Computed callables and import aliases are not inferred.
+    behavior. With resolve_imports=True, select canonical imported names and
+    resolve unambiguous imports through ordinary lexical scopes. Parameters,
+    assignment/declarations (including global/nonlocal writes), conflicting imports and
+    wildcard imports are not resolved.
+    Calls in annotations are excluded; unsupported compiler scopes raise
+    ValueError. Import timing, object mutation, computed callables and paths
+    are not inferred. No source is imported or executed.
     """
     names = _import_names(names)
     patterns = _globs(argument_patterns)
     if not isinstance(source, (str, bytes)):
         raise TypeError("source must be str or bytes")
+    if type(resolve_imports) is not bool:
+        raise TypeError("resolve_imports must be bool")
+    tree = ast.parse(source)
+    resolved = _python_import_calls(source, tree) if resolve_imports else None
     rows = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        name = _python_dotted_name(node.func)
+        spelling = _python_dotted_name(node.func)
+        name = resolved.get(node) if resolved is not None else spelling
         if name not in names:
             continue
         literals = sorted({
@@ -1294,8 +1489,11 @@ def python_call_references(source, *, names, argument_patterns=()):
         })
         if patterns and not literals:
             continue
-        rows.append({"name": name, "kind": "call", "line": node.lineno,
-                     "column": node.col_offset + 1, "matched_literals": literals})
+        row = {"name": name, "kind": "call", "line": node.lineno,
+               "column": node.col_offset + 1, "matched_literals": literals}
+        if resolve_imports:
+            row["spelling"] = spelling
+        rows.append(row)
     return sorted(rows, key=lambda row: (row["line"], row["column"], row["name"]))
 
 
@@ -1833,17 +2031,21 @@ def discover_import_references(root=".", *, names, python_code_calls=(), include
 
 def discover_call_references(root=".", *, names, argument_patterns=(), include=("*.py",),
                              exclude_dirs=_DEFAULT_EXCLUDE, include_hidden=False,
-                             max_files=5000, max_bytes=1_000_000, max_references=1000):
+                             max_files=5000, max_bytes=1_000_000, max_references=1000,
+                             resolve_imports=False):
     """Reuse bounded Python source discovery for selected call sites."""
     names = _import_names(names)
     argument_patterns = _globs(argument_patterns)
+    if type(resolve_imports) is not bool:
+        raise TypeError("resolve_imports must be bool")
     _limit(max_bytes, "max_bytes")
     _limit(max_references, "max_references")
     return _discover_python_rows(root, include=include, exclude_dirs=exclude_dirs,
                                  include_hidden=include_hidden, max_files=max_files,
                                  max_bytes=max_bytes, max_rows=max_references, key="references",
                                  reader=lambda source: python_call_references(
-                                     source, names=names, argument_patterns=argument_patterns))
+                                     source, names=names, argument_patterns=argument_patterns,
+                                     resolve_imports=resolve_imports))
 
 
 def _discover_python_rows(root, *, include, exclude_dirs, include_hidden, max_files,
@@ -3798,6 +4000,8 @@ def main(argv=None):
                        help="Find exact Python call spellings; repeat for OR (0 clean, 1 findings, 2 incomplete)")
     parser.add_argument("--argument-pattern", action="append", metavar="GLOB",
                         help="--call-reference: select argument string constants; repeat for OR")
+    parser.add_argument("--resolve-call-imports", action="store_true",
+                        help="--call-reference: resolve unambiguous imported names through lexical scopes")
     parser.add_argument("--python-code-call", action="append", metavar="NAME",
                         help="--retired-import: inspect literal Python -c source passed to this exact callable; repeat")
     parser.add_argument("--symbol-pattern", action="append", metavar="GLOB",
@@ -3916,6 +4120,8 @@ def main(argv=None):
         parser.error("--python-code-call requires --retired-import")
     if args.argument_pattern and not args.call_reference:
         parser.error("--argument-pattern requires --call-reference")
+    if args.resolve_call_imports and not args.call_reference:
+        parser.error("--resolve-call-imports requires --call-reference")
     roots = args.root or ["."]
     try:
         if args.duplicate_symbols:
@@ -3949,7 +4155,8 @@ def main(argv=None):
             scan = discover_import_references if args.retired_import else discover_call_references
             options = ({"names": args.retired_import, "python_code_calls": args.python_code_call or ()}
                        if args.retired_import else
-                       {"names": args.call_reference, "argument_patterns": args.argument_pattern or ()})
+                       {"names": args.call_reference, "argument_patterns": args.argument_pattern or (),
+                        "resolve_imports": args.resolve_call_imports})
             reports = [scan(
                 root, **options,
                 include=args.include if args.include is not None else ("*.py",),

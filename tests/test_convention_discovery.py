@@ -628,6 +628,126 @@ def test_call_reference_cli_reuses_bounded_discovery(tmp_path, capsys):
         xprobe.discover_call_references(tmp_path, names="run_path", argument_patterns="*.py")
 
 
+@pytest.mark.parametrize("source,spelling", [
+    ('import runpy as rp\nrp.run_path("provider.py")', "rp.run_path"),
+    ('from runpy import run_path as load\nload("provider.py")', "load"),
+    ('from runpy import run_path\nrun_path("provider.py")', "run_path"),
+    ('def f():\n import runpy as rp\n return rp.run_path("provider.py")', "rp.run_path"),
+    ('import runpy as rp\ndef outer():\n def inner():\n  return rp.run_path("provider.py")', "rp.run_path"),
+    ('def outer():\n from runpy import run_path as load\n class C:\n  def f(self):\n   return load("provider.py")', "load"),
+    ('import runpy as rp\n[rp.run_path("provider.py") for value in values]', "rp.run_path"),
+    ('import runpy as rp\n(rp.run_path("provider.py") for value in values)', "rp.run_path"),
+    ('import runpy as rp\n{key: rp.run_path("provider.py") for key in values}', "rp.run_path"),
+    ('class C:\n import runpy as __rp\n __rp.run_path("provider.py")', "__rp.run_path"),
+    ('class C:\n from runpy import run_path as __load\n __load("provider.py")', "__load"),
+    ('class C:\n def f(self):\n  import runpy as __rp\n  return __rp.run_path("provider.py")', "__rp.run_path"),
+])
+def test_resolved_calls_include_stable_import_aliases(source, spelling):
+    rows = xprobe.python_call_references(
+        source, names=("runpy.run_path",), argument_patterns=("*.py",), resolve_imports=True,
+    )
+    assert len(rows) == 1
+    assert rows[0]["name"] == "runpy.run_path" and rows[0]["spelling"] == spelling
+    assert rows[0]["matched_literals"] == ["provider.py"]
+
+
+@pytest.mark.parametrize("source", [
+    'import runpy as rp\ndef f(rp):\n return rp.run_path("provider.py")',
+    'import runpy as rp\ndef f():\n rp.run_path("provider.py")\n rp = other',
+    'import runpy as rp\nrp = other\nrp.run_path("provider.py")',
+    'import runpy as rp\ndef rp(): pass\nrp.run_path("provider.py")',
+    'import runpy as rp\n(lambda rp: rp.run_path("provider.py"))(other)',
+    'import runpy as rp\n[rp.run_path("provider.py") for rp in values]',
+    'import runpy as rp\n{rp.run_path("provider.py") for rp in values}',
+    'import runpy as rp\n(rp.run_path("provider.py") for rp in values)',
+    'import runpy as rp\nimport other as rp\nrp.run_path("provider.py")',
+    'from .runpy import run_path as load\nload("provider.py")',
+    'import runpy as rp\nfrom other import *\nrp.run_path("provider.py")',
+    'from other import run_path\nrun_path("provider.py")',
+    'import runpy as rp\ndef f():\n global rp\n rp = other\n rp.run_path("provider.py")',
+    'import runpy as rp\ndef f():\n global rp\n import other as rp\n rp.run_path("provider.py")',
+    'def outer():\n import runpy as rp\n def f():\n  nonlocal rp\n  rp = other\n  rp.run_path("provider.py")',
+    'def outer():\n import runpy as rp\n def f():\n  nonlocal rp\n  import other as rp\n  rp.run_path("provider.py")',
+])
+def test_resolved_calls_do_not_attribute_shadowed_or_ambiguous_imports(source):
+    assert xprobe.python_call_references(
+        source, names=("runpy.run_path",), resolve_imports=True,
+    ) == []
+
+
+def test_resolved_calls_keep_default_class_and_comprehension_scopes_separate():
+    source = '''from runpy import run_path as load
+def f(load=load("default.py")):
+    return load("parameter.py")
+class C:
+    from other import run_path as load
+    load("class.py")
+    values = [load("body.py") for item in load("first_iterable.py")]
+    def method(self): return load("method.py")
+values = [load("shadowed.py") for load in load("iterable.py")]
+pair = (lambda: load("lambda.py"), lambda load: load("local.py"))
+next(load("nested.py") for item in (value for value in values))
+'''
+    rows = xprobe.python_call_references(
+        source, names=("runpy.run_path",), argument_patterns=("*.py",), resolve_imports=True,
+    )
+    assert [row["matched_literals"] for row in rows] == [
+        ["default.py"], ["body.py"], ["method.py"], ["iterable.py"], ["lambda.py"], ["nested.py"],
+    ]
+
+
+def test_resolved_calls_have_explicit_unsupported_scope_and_annotation_limits(tmp_path):
+    source = 'import runpy as rp\ndef f(value: rp.run_path("annotation.py")): pass\n'
+    assert xprobe.python_call_references(source, names="rp.run_path")
+    assert not xprobe.python_call_references(source, names="runpy.run_path", resolve_imports=True)
+    with pytest.raises(TypeError, match="resolve_imports"):
+        xprobe.python_call_references(source, names="runpy.run_path", resolve_imports=1)
+    with pytest.raises(TypeError, match="resolve_imports"):
+        xprobe.discover_call_references(tmp_path, names="runpy.run_path", resolve_imports=1)
+    if sys.version_info >= (3, 12):
+        (tmp_path / "generic.py").write_text('def f[T](): return 1\n', encoding="utf-8")
+        report = xprobe.discover_call_references(tmp_path, names="runpy.run_path", resolve_imports=True)
+        assert report["errors"] == [{"path": "generic.py", "reason": "ValueError"}]
+        assert report["scanned"] == 0
+
+
+@pytest.mark.parametrize("future", ["", "from __future__ import annotations\n"])
+@pytest.mark.parametrize("local", [False, True])
+def test_resolved_call_scope_mapping_consumes_eager_annotation_lambdas(future, local):
+    body = ('x: (lambda: rp.run_path("skip.py")) = (lambda rp: rp.run_path("shadowed.py"))\n'
+            'y: (lambda rp: rp.run_path("skip.py")) = (lambda: rp.run_path("included.py"))\n')
+    if local:
+        body = 'def f():\n' + ''.join('    ' + line for line in body.splitlines(keepends=True))
+    rows = xprobe.python_call_references(
+        future + 'import runpy as rp\n' + body,
+        names="runpy.run_path", argument_patterns=("*.py",), resolve_imports=True,
+    )
+    assert [row["matched_literals"] for row in rows] == [["included.py"]]
+
+
+def test_resolved_call_discovery_and_reintroduced_alias_mutants(tmp_path, capsys):
+    source = ('import runpy as rp\nfrom runpy import run_path as load\n'
+              'approved_loader("provider.py")\n')
+    options = {"names": ("runpy.run_path",), "argument_patterns": ("*.py",), "resolve_imports": True}
+    report = xprobe.probe_reference_mutations(
+        source, replacements=[("approved_loader", "rp.run_path"), ("approved_loader", "load")],
+        check=lambda value: not xprobe.python_call_references(value, **options), seed=42, count=32,
+    )
+    assert report["detected"] == 2 and report["all_candidates_selected"] and not report["errors"]
+    path = tmp_path / "loader.py"
+    path.write_text(source.replace("approved_loader", "load"), encoding="utf-8")
+    args = ["--root", str(tmp_path), "--call-reference", "runpy.run_path", "--resolve-call-imports"]
+    assert xprobe.main(args) == 1
+    inventory = json.loads(capsys.readouterr().out)
+    assert inventory["scanned"] == 1 and not inventory["errors"]
+    assert inventory["references"][0]["spelling"] == "load"
+    path.write_text(source, encoding="utf-8")
+    assert xprobe.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["references"] == []
+    with pytest.raises(SystemExit):
+        xprobe.main(["--resolve-call-imports"])
+
+
 def test_deliberate_duplicate_injection_and_retirement(tmp_path, capsys):
     """Prove detection after real NAME-token mutation and safe retirement by observation."""
     cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")

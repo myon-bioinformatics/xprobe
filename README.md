@@ -138,6 +138,25 @@ Column is the AST's one-based UTF-8 byte offset. Existing bounded discovery
 and exit codes (0 clean, 1 findings, 2 incomplete) are reused. After migration,
 use the existing mutation probe to test that a reintroduced call is rejected.
 
+Use `resolve_imports=True` or `--resolve-call-imports` with canonical names such
+as `runpy.run_path` to include `import runpy as rp; rp.run_path(...)` and
+`from runpy import run_path as load; load(...)`. Reports retain the canonical
+`name` and add the observed `spelling`. The compiler's lexical bindings keep
+parameters, assigned locals and comprehension targets from being mistaken for
+an outer import; methods do not inherit class namespace imports. Local imports,
+closures, defaults and decorators are included. The original exact-spelling
+mode remains useful when the desired inventory is lexical rather than imported.
+
+This mode resolves only unambiguous import bindings. Compiler-classified
+assignments (including annotation-only declarations and global/nonlocal writes
+or imports), conflicting or relative imports and wildcard
+scopes are excluded; import timing and object mutation are not evaluated.
+Calls in annotations are excluded, and unsupported
+compiler scopes (including generic definitions and type aliases) make the scan
+incomplete. Computed callable aliases and variable-built paths remain outside
+this static contract. A clean scan certifies no selected references within that
+contract, not general absence of dynamic loader use.
+
 ## Detector effectiveness and manual-discovery feedback
 
 `detection_metrics(cases, mutation_reports=..., manual_findings=...)`
