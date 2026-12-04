@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -14,14 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SUITE_NAME = re.compile(r"^[a-z_]+$")
 
 
-def _load_cli_args():
-    name = "xprobe_ci_cli_args"
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, ROOT / "vendor/cli_args.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return sys.modules[name]
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(ROOT))
+from scripts.xprobe_support import load_vendored
 
 
 def build_pytest_args(
@@ -74,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         selected_suites=args.selected_suites,
         repository=args.repository,
     )
-    cli_args = _load_cli_args()
+    cli_args = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     result = cli_args.run_command(cli_args.Command(argv_cmd), cwd=ROOT, capture=False)
     return 0 if result.returncode is None else result.returncode
 

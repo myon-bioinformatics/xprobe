@@ -1,6 +1,5 @@
 """Fleet contracts through the parent's shared checks (vendor/fleet_check.py): locks, pins, Node entry,
 the Python runtime floor and the benchmark guard."""
-import importlib.util
 import os
 import subprocess
 import sys
@@ -12,14 +11,7 @@ import pytest
 import yaml
 
 
-def load_vendored(name, relpath):
-    """Load a vendored file by path under a repo-unique name (cli_args README: Loading a vendored copy)."""
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / relpath)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return sys.modules[name]
+from scripts.xprobe_support import load_vendored
 
 
 fleet = load_vendored("xprobe_fleet_check", "vendor/fleet_check.py")
@@ -38,6 +30,15 @@ ACCEPTED = {
 TOOL, ENV_VAR = "xprobe.py", "XPROBE_PYTHON"
 CASES = [{"id": "help", "args": ["--help"], "rc": 0}, {"id": "bogus", "args": ["--bogus"], "rc": 2}, {"id": "hidden-rules", "args": ["--hidden-rules"], "rc": 0}, {"id": "hidden-text", "args": ["--hidden-text", "--root", "LICENSE"], "rc": 0}, {"id": "strip-missing", "args": ["--strip-hidden", "no-such-file"], "rc": 2}]
 needs_node = pytest.mark.skipif(fleet.node() is None, reason="Node 26+ not available (set NODE)")
+
+
+def test_vendor_loading_delegates_to_locked_cli_args():
+    from unittest.mock import patch
+
+    provider = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    with patch.object(provider, "load_vendored", wraps=provider.load_vendored) as delegate:
+        assert load_vendored("xprobe_fleet_check", "vendor/fleet_check.py") is fleet
+        delegate.assert_called_once_with("xprobe_fleet_check", ROOT / "vendor/fleet_check.py")
 
 
 def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
