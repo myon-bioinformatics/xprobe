@@ -147,3 +147,28 @@ References:
 - [unittest discovery](https://docs.python.org/3/library/unittest.html#test-discovery).
 - [fnmatchcase](https://docs.python.org/3/library/fnmatch.html#fnmatch.fnmatchcase).
 - [ast](https://docs.python.org/3/library/ast.html).
+
+## Duplicate definitions across repositories
+
+```sh
+python -S xprobe.py --duplicate-symbols --root ../Ironmate --root ../OnTautoLogy --root ../DRAgoWing --exclude-dir vendor --exclude-dir fixtures --symbol-pattern load_vendored --max-matches 10000 --brief
+```
+
+`duplicate_python_symbols(roots, ...)` uses `discover_python` and the opt-in
+`fingerprint=True` flag of `python_symbols` / `discover_python`. It groups
+SHA-256 fingerprints of exact definition ASTs: name, signature, decorators,
+docstrings and body retained, comments/formatting/source coordinates ignored.
+Default selection is synchronous and asynchronous functions; request classes
+with `--symbol-kind class`. Use the same running interpreter for comparisons.
+Scopes, referenced globals and caller semantics are not resolved. A matching
+group therefore requires human/consumer review before removal; absence of a
+group does not prove the absence of semantically equivalent implementations.
+
+Roots must be explicit and disjoint, with at most 64 roots. Existing file,
+byte and symbol limits apply per root. Exclude known vendor/generated/evidence
+directories when looking for owned implementations; intentional fixed-SHA
+copies are not deletion candidates. The report retains each scan's errors,
+skips, counts and truncation; empty or incomplete scans exit 2, complete
+findings exit 1, and complete scans without findings exit 0. Only identities,
+locations and fingerprints are returned, not source contents. No code is
+executed and no repository files are changed by the scanner.

@@ -416,3 +416,99 @@ def test_retired_import_literal_python_command_cli_and_incomplete(tmp_path):
     broken = run_cli(ROOT / "xprobe.py", *argv, python_options=("-S",), timeout=20)
     assert broken.returncode == 2
     assert broken.json()["errors"][0]["reason"] == "SyntaxError"
+
+# ---- Exact definition duplication: candidates, never automatic deletion ----
+
+def test_definition_fingerprint_retains_signature_name_body_and_decorators():
+    plain = "def load(x=1):\n    return x + 1\n"
+    same = "# comment\ndef load( x = 1 ):\n    return x+1 # inline\n"
+    expected = xprobe.python_symbols(plain, fingerprint=True)[0]["ast_sha256"]
+    assert len(expected) == 64
+    assert xprobe.python_symbols(same, fingerprint=True)[0]["ast_sha256"] == expected
+    for other in (plain.replace("load", "save"), plain.replace("x=1", "x=2"),
+                  plain.replace("x + 1", "x + 2"), "@decorator\n" + plain,
+                  plain.replace("    return", '    """documentation"""\n    return'),
+                  "async " + plain):
+        assert xprobe.python_symbols(other, fingerprint=True)[0]["ast_sha256"] != expected
+    assert "ast_sha256" not in xprobe.python_symbols(plain)[0]
+    with pytest.raises(TypeError):
+        xprobe.python_symbols(plain, fingerprint="yes")
+
+
+def test_duplicate_symbols_across_roots_without_execution(tmp_path):
+    a, b = tmp_path / "first", tmp_path / "second"
+    a.mkdir()
+    b.mkdir()
+    marker = tmp_path / "executed"
+    common = "def load(x=1):\n    return x + 1\n"
+    (a / "a.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + common,
+                            encoding="utf-8")
+    (b / "b.py").write_text("raise RuntimeError('do not execute')\n" + common, encoding="utf-8")
+    (b / "different.py").write_text(common.replace("x + 1", "x + 2"), encoding="utf-8")
+    vendor = b / "vendor"
+    vendor.mkdir()
+    (vendor / "copy.py").write_text(common, encoding="utf-8")
+    result = xprobe.duplicate_python_symbols([a, b], patterns=("load",), exclude_dirs=("vendor",))
+    assert result["complete"] and len(result["groups"]) == 1
+    assert [r["scanned"] for r in result["scans"]] == [1, 2]
+    assert [r["symbol_count"] for r in result["scans"]] == [1, 2]
+    rows = result["groups"][0]["definitions"]
+    assert [(r["root"], r["path"], r["line"]) for r in rows] == [
+        (str(a), "a.py", 3), (str(b), "b.py", 2)]
+    assert not marker.exists()
+    assert "return x" not in json.dumps(result)
+    assert xprobe.duplicate_python_symbols([a, b], patterns=("absent",))["groups"] == []
+    assert len(xprobe.duplicate_python_symbols([a, b])["groups"][0]["definitions"]) == 3
+
+
+def test_duplicate_symbols_same_file_and_nonoverlapping_root_requirement(tmp_path):
+    path = tmp_path / "same.py"
+    path.write_text("def load(): pass\ndef load(): pass\n"
+                    "class Box: pass\nclass Box: pass\n", encoding="utf-8")
+    report = xprobe.duplicate_python_symbols([path])
+    assert [r["line"] for r in report["groups"][0]["definitions"]] == [1, 2]
+    classes = xprobe.duplicate_python_symbols([path], kinds=("class",))
+    assert [r["line"] for r in classes["groups"][0]["definitions"]] == [3, 4]
+    for roots in ([], [path, path], [tmp_path, path]):
+        with pytest.raises(ValueError):
+            xprobe.duplicate_python_symbols(roots)
+    with pytest.raises(TypeError):
+        xprobe.duplicate_python_symbols(str(tmp_path))
+
+
+def test_duplicate_symbols_cli_status_and_incomplete_scan(tmp_path, capsys):
+    a = tmp_path / "a.py"
+    b = tmp_path / "b.py"
+    a.write_text("def load(): pass\n", encoding="utf-8")
+    b.write_text("def load(): pass\n", encoding="utf-8")
+    args = ["--duplicate-symbols", "--root", str(tmp_path), "--symbol-pattern", "load"]
+    assert xprobe.main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["complete"] and len(report["groups"]) == 1
+    assert xprobe.main(args + ["--brief"]) == 1
+    output = capsys.readouterr()
+    assert "a.py:1: load" in output.out and "b.py:1: load" in output.out
+    assert xprobe.main(args + ["--max-matches", "1"]) == 2
+    assert not json.loads(capsys.readouterr().out)["complete"]
+    b.write_text("def other(): pass\n", encoding="utf-8")
+    assert xprobe.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["groups"] == []
+    b.write_text("def broken(\n", encoding="utf-8")
+    assert xprobe.main(args + ["--brief"]) == 2
+    assert "SyntaxError" in capsys.readouterr().err
+    b.write_bytes(b"#" * 100)
+    assert xprobe.main(args + ["--max-bytes", "40", "--brief"]) == 2
+    assert "too_large" in capsys.readouterr().err
+    assert xprobe.main(args + ["--include", "*.toml", "--brief"]) == 2
+    assert "no Python sources scanned" in capsys.readouterr().err
+    assert xprobe.main(args + ["--max-files", "1", "--brief"]) == 2
+    assert "truncated" in capsys.readouterr().err
+
+
+def test_duplicate_symbols_standalone_cli(tmp_path):
+    (tmp_path / "a.py").write_text("def probe(): pass\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("raise RuntimeError('not executed')\ndef probe(): pass\n", encoding="utf-8")
+    result = run_cli(ROOT / "xprobe.py", "--duplicate-symbols", "--root", tmp_path,
+                     python_options=("-I", "-S"), cwd=tmp_path, timeout=20)
+    assert result.returncode == 1, result.stderr
+    assert len(result.json()["groups"][0]["definitions"]) == 2

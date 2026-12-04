@@ -562,6 +562,15 @@ python xprobe.py --discover --root . --include '*.yml' --include '*.toml' --incl
 
 Definition results include paths, lexical dotted names and line numbers. Use
 `--symbol-kind class` (or `function`/`async_function`) to narrow by kind.
+Use `duplicate_python_symbols(roots, ...)` or `--duplicate-symbols` to locate
+exact AST copies within and across explicit checkouts. It reports review
+candidates, not semantic equivalence or authorization to delete.
+
+```sh
+python -S xprobe.py --duplicate-symbols --root ../Ironmate --root ../OnTautoLogy --exclude-dir vendor --exclude-dir fixtures --symbol-pattern load_vendored --max-matches 10000 --brief
+```
+
+Exit 0: complete scan without groups; 1: candidates; 2: incomplete/error.
 See [cross-repository recipes, trial results and limits](docs/stdlib-discovery.md).
 
 ## Runtime and development Python policy

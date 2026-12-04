@@ -20,7 +20,7 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "mojibake_text", "restore_mojibake", "mojibake_scan", "decode_text", "readable_text",
            "python_symbols", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
            "openxml_relationship_target", "openxml_relationships",
-           "python_import_references", "discover_import_references"]
+           "python_import_references", "discover_import_references", "duplicate_python_symbols"]
 
 
 def _limit(value, name):
@@ -693,7 +693,7 @@ def search_files(root, pattern=None, *, regex=False, ignore_case=False,
     return report
 
 
-def python_symbols(source, *, pattern="*", kinds=()):
+def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False):
     """Find Python definitions by shell-style name pattern, without importing.
 
     ``source`` is str or Python source bytes (encoding cookies/BOM supported).
@@ -704,7 +704,14 @@ def python_symbols(source, *, pattern="*", kinds=()):
     inherited/dynamically attached members and lambdas are not. This is source
     discovery, not unittest/pytest collection. SyntaxError is left to the caller;
     parsing follows the running interpreter's grammar and is not a sandbox.
+    With fingerprint=True, include a SHA-256 of the definition's AST (names,
+    signature, decorators, docstrings and body; no source coordinates).
+    Compare these only within the same Python AST grammar.
     """
+    from hashlib import sha256
+
+    if type(fingerprint) is not bool:
+        raise TypeError("fingerprint must be bool")
     if not isinstance(source, (str, bytes)):
         raise TypeError("source must be str or bytes")
     patterns = _globs((pattern,) if isinstance(pattern, str) else pattern)
@@ -723,8 +730,11 @@ def python_symbols(source, *, pattern="*", kinds=()):
             if (not kinds or kind in kinds) and any(
                     fnmatch.fnmatchcase(node.name, glob) or fnmatch.fnmatchcase(qualified, glob)
                     for glob in patterns):
-                rows.append({"name": node.name, "qualname": qualified,
-                             "kind": kind, "line": node.lineno})
+                row = {"name": node.name, "qualname": qualified,
+                       "kind": kind, "line": node.lineno}
+                if fingerprint:
+                    row["ast_sha256"] = sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()
+                rows.append(row)
             scope = qualified + "."
         pending.extend((child, scope) for child in ast.iter_child_nodes(node))
     return sorted(rows, key=lambda row: (row["qualname"], row["line"]))
@@ -958,7 +968,7 @@ def discover_files(root=".", *, include=("*",), exclude_dirs=_DEFAULT_EXCLUDE,
 
 def discover_python(root=".", *, include=("*.py",), patterns=("*",), kinds=(),
                     exclude_dirs=_DEFAULT_EXCLUDE, include_hidden=False,
-                    max_files=5000, max_bytes=1_000_000, max_symbols=1000):
+                    max_files=5000, max_bytes=1_000_000, max_symbols=1000, fingerprint=False):
     """Find Python definitions across files using injected filename/name rules.
 
     No test naming convention is built in. Multiple patterns are ORed; kinds
@@ -969,11 +979,58 @@ def discover_python(root=".", *, include=("*.py",), patterns=("*",), kinds=(),
     _limit(max_symbols, "max_symbols")
     # Validate filters even for empty roots; retain generator inputs once.
     patterns, kinds = _globs(patterns), _globs(kinds)
-    python_symbols("", pattern=patterns, kinds=kinds)
+    python_symbols("", pattern=patterns, kinds=kinds, fingerprint=fingerprint)
     return _discover_python_rows(root, include=include, exclude_dirs=exclude_dirs,
                                  include_hidden=include_hidden, max_files=max_files,
                                  max_bytes=max_bytes, max_rows=max_symbols, key="symbols",
-                                 reader=lambda source: python_symbols(source, pattern=patterns, kinds=kinds))
+                                 reader=lambda source: python_symbols(source, pattern=patterns, kinds=kinds,
+                                                                      fingerprint=fingerprint))
+
+
+def duplicate_python_symbols(roots=(".",), *, include=("*.py",), patterns=("*",),
+                             kinds=("function", "async_function"), exclude_dirs=_DEFAULT_EXCLUDE,
+                             include_hidden=False, max_files=5000, max_bytes=1_000_000,
+                             max_symbols=1000):
+    """Group identical definition ASTs across explicit, disjoint source roots.
+
+    Uses the same bounded discovery, not imports, execution, source-text
+    copying or a second AST traversal. Exact AST matches are review candidates:
+    enclosing scopes, globals and caller contracts can differ. File/symbol
+    limits apply per root. Empty/incomplete scans never certify absence.
+    """
+    import sys
+
+    if isinstance(roots, (str, os.PathLike)):
+        raise TypeError("roots must be a sequence of paths")
+    roots = tuple(Path(root) for root in roots)
+    if not 1 <= len(roots) <= 64:
+        raise ValueError("expected 1..64 source roots")
+    resolved = []
+    for root in roots:
+        current = root.resolve()
+        if any(current == other or current in other.parents or other in current.parents
+               for other in resolved):
+            raise ValueError("source roots must not overlap")
+        resolved.append(current)
+    include, patterns, kinds, exclude_dirs = map(_globs, (include, patterns, kinds, exclude_dirs))
+    by_hash, scans = {}, []
+    for root in roots:
+        scan = discover_python(root, include=include, patterns=patterns, kinds=kinds,
+                               exclude_dirs=exclude_dirs, include_hidden=include_hidden,
+                               max_files=max_files, max_bytes=max_bytes,
+                               max_symbols=max_symbols, fingerprint=True)
+        symbols = scan.pop("symbols")
+        scans.append({**scan, "symbol_count": len(symbols)})
+        for row in symbols:
+            digest = row.pop("ast_sha256")
+            by_hash.setdefault(digest, []).append({"root": str(root), **row})
+    groups = [{"ast_sha256": digest, "definitions": rows}
+              for digest, rows in sorted(by_hash.items()) if len(rows) > 1]
+    return {"schema": "xprobe-duplicate-python-symbols/1",
+            "python_version": list(sys.version_info[:3]),
+            "complete": all(r["scanned"] and not (r["errors"] or r["skipped"] or r["truncated"])
+                            for r in scans),
+            "scans": scans, "groups": groups}
 
 
 def discover_import_references(root=".", *, names, python_code_calls=(), include=("*.py",),
@@ -3207,12 +3264,14 @@ def main(argv=None):
     modes.add_argument("--presets", action="store_true", help="List the named regexes")
     modes.add_argument("--symbols", metavar="PATH", help="Find Python definitions in a file or directory")
     modes.add_argument("--discover", action="store_true", help="Discover files under --root using --include conventions")
+    modes.add_argument("--duplicate-symbols", action="store_true",
+                       help="Group exact Python definition ASTs across --root values (0 clean, 1 candidates, 2 incomplete)")
     modes.add_argument("--retired-import", action="append", metavar="NAME",
                        help="Find explicit references to an old dotted import name; repeat for OR (0 clean, 1 findings, 2 incomplete)")
     parser.add_argument("--python-code-call", action="append", metavar="NAME",
                         help="--retired-import: inspect literal Python -c source passed to this exact callable; repeat")
     parser.add_argument("--symbol-pattern", action="append", metavar="GLOB",
-                        help="--symbols: short or lexical dotted name; repeat for OR, default '*'")
+                        help="--symbols/--duplicate-symbols: short or lexical dotted name; repeat for OR, default '*'")
     parser.add_argument("--symbol-kind", action="append", choices=("class", "function", "async_function"),help="--symbols: only this kind; repeat for OR")
     parser.add_argument("--include", action="append", metavar="GLOB", help="Discovery filename/path rule; repeat for OR")
     parser.add_argument("--exclude-dir", action="append", metavar="GLOB", help="Additional directory exclusion")
@@ -3306,6 +3365,29 @@ def main(argv=None):
         parser.error("--python-code-call requires --retired-import")
     roots = args.root or ["."]
     try:
+        if args.duplicate_symbols:
+            report = duplicate_python_symbols(
+                roots, patterns=args.symbol_pattern or ("*",),
+                kinds=args.symbol_kind or ("function", "async_function"),
+                include=args.include if args.include is not None else ("*.py",),
+                exclude_dirs=_DEFAULT_EXCLUDE + tuple(args.exclude_dir or ()),
+                include_hidden=args.include_hidden, max_files=args.max_files,
+                max_bytes=args.max_bytes, max_symbols=args.max_matches)
+            if args.brief:
+                for group in report["groups"]:
+                    for row in group["definitions"]:
+                        print(f"{group['ast_sha256'][:12]} {row['root']}/{row['path']}:{row['line']}: {row['qualname']}")
+                for scan in report["scans"]:
+                    for key in ("errors", "skipped"):
+                        for row in scan[key]:
+                            print(f"{key}: {scan['path']}/{row['path']} ({row['reason']})", file=sys.stderr)
+                    if scan["truncated"]:
+                        print("truncated: " + scan["path"], file=sys.stderr)
+                    if not scan["scanned"]:
+                        print("no Python sources scanned: " + scan["path"], file=sys.stderr)
+            else:
+                print(json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2))
+            return 2 if not report["complete"] else (1 if report["groups"] else 0)
         if args.retired_import:
             reports = [discover_import_references(
                 root, names=args.retired_import, python_code_calls=args.python_code_call or (),
