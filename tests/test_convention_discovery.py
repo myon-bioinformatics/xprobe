@@ -695,3 +695,121 @@ def test_deliberate_duplicate_injection_and_retirement(tmp_path, capsys):
     rogue.unlink()
     assert scan(0) == []
     assert (vendor / "canonical.py").read_bytes() == source
+
+
+
+def _detector_evaluation():
+    """Measured cases, not repository-wide estimates; real Aoi references are frozen excerpts."""
+    # Aoi 2065eb221d39b9abf6f87eb49dc05ddc9458e82f:
+    # aoi.py:228-230, scripts/repo_checks.py:346,
+    # research/epsilon-generality/fetch_physical.py:46.
+    historical = {
+        "aoi-launch": 'def _cli_runner():\n    return run_path(str(Path(__file__).resolve().parent / "vendor" / "cli_args.py"),\n                    run_name="_aoi_cli_args")\n',
+        "aoi-check": '_shared_cli_args = run_path(str(ROOT / "vendor" / "cli_args.py"))',
+        "aoi-research": '_github_links = run_path(str(Path(__file__).resolve().parents[2] / "vendor" / "cli_args.py"))["github_links"]',
+    }
+    def flagged(text):
+        return bool(xprobe.python_call_references(
+            text, names=("run_path", "runpy.run_path"), argument_patterns=("cli_args.py", "*/cli_args.py"),
+        ))
+    baseline = 'approved_loader(str(ROOT / "vendor" / "cli_args.py"))'
+    samples = {
+        "seeded": [
+            'run_path("vendor/cli_args.py")',
+            'runpy.run_path(str(ROOT / "cli_args.py"))',
+        ],
+        "normal": [
+            baseline, 'run_path("unrelated.py")',
+            '# run_path("cli_args.py")', 'text = \'run_path("cli_args.py")\'',
+        ],
+        "manual_replay": list(historical.values()),
+    }
+    cases = [{"id": f"{kind}-{i}", "kind": kind, "flagged": flagged(source)}
+             for kind, sources in samples.items() for i, source in enumerate(sources)]
+    # Simulate removal, then deliberately reintroduce the retired call spelling.
+    # This is a controlled fixture, not a claim that Aoi main was already migrated.
+    assert not flagged(baseline)
+    cases.append({"id": "reintroduced-loader", "kind": "recurrence",
+                  "flagged": flagged(baseline.replace("approved_loader", "run_path"))})
+    mutation = xprobe.probe_reference_mutations(
+        baseline, replacements=[("approved_loader", "run_path"), ("approved_loader", "runpy.run_path")],
+        check=lambda text: not flagged(text), seed=42, count=32,
+    )
+    findings = [{"id": name, "prior_scan": "not_run", "regression_id": f"manual_replay-{i}"}
+                for i, name in enumerate(historical)]
+    return {"schema": "xprobe-detection-evidence/1", "cases": cases,
+            "mutation_reports": [{"id": "loader-mutations", "report": mutation}],
+            "manual_findings": findings}
+
+
+def test_detection_metrics_records_actual_observations_in_existing_junit(record_testsuite_property):
+    evidence = _detector_evaluation()
+    result = xprobe.detection_metrics(evidence["cases"],
+                                     mutation_reports=evidence["mutation_reports"],
+                                     manual_findings=evidence["manual_findings"])
+    record_testsuite_property("xprobe_detection_metrics", json.dumps(result, sort_keys=True))
+    record_testsuite_property("xprobe_detection_evidence", json.dumps(evidence, sort_keys=True))
+    assert result["complete"] and result["passed"]
+    metrics = result["metrics"]
+    assert metrics["deliberate_detection"]["numerator"] == 2
+    assert metrics["false_positive"]["numerator"] == 0
+    assert metrics["false_positive"]["denominator"] == 4
+    assert metrics["mutation_detection"]["rate"] == 1
+    assert metrics["recurrence_detection"]["rate"] == 1
+    assert metrics["manual_discoveries"] == {
+        "count": 3, "confirmed_prior_misses": 0, "prior_scan_not_run": 3,
+        "covered": 3, "pending_regressions": [],
+    }
+
+
+def test_detection_metrics_distinguishes_misses_errors_and_incomplete_trials(tmp_path, capsys):
+    evidence = _detector_evaluation()
+    args = ["--detection-metrics", str(tmp_path / "evidence.json")]
+    def evaluate(status):
+        (tmp_path / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+        assert xprobe.main(args) == status
+        return json.loads(capsys.readouterr().out)
+    assert evaluate(0)["passed"]
+    evidence["cases"][0]["flagged"] = False
+    evidence["cases"][2]["flagged"] = True
+    evidence["manual_findings"][0].update(prior_scan="missed", regression_id=None)
+    result = evaluate(1)
+    assert result["complete"] and not result["passed"]
+    assert result["metrics"]["deliberate_detection"]["rate"] == 0.5
+    assert result["metrics"]["false_positive"]["rate"] == 0.25
+    assert result["metrics"]["manual_discoveries"]["confirmed_prior_misses"] == 1
+    assert result["metrics"]["manual_discoveries"]["pending_regressions"] == ["aoi-launch"]
+    evidence["cases"][0]["flagged"] = None
+    result = evaluate(2)
+    assert not result["complete"]
+    assert result["metrics"]["deliberate_detection"]["inconclusive"] == 1
+    mutation = evidence["mutation_reports"][0]["report"]
+    mutation.update(errors=1, detected=1)
+    mutation["mutations"][0].update(status="error", error_type="RuntimeError")
+    result = evaluate(2)
+    assert result["metrics"]["mutation_detection"]["errors"] == 1
+    assert result["metrics"]["mutation_detection"]["inconclusive"] == 1
+    assert result["incomplete_mutation_reports"] == ["loader-mutations"]
+    empty = xprobe.detection_metrics([])
+    assert not empty["complete"] and not empty["passed"]
+    assert empty["metrics"]["false_positive"]["rate"] is None
+    evidence["cases"].append(evidence["cases"][0])
+    (tmp_path / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+    assert xprobe.main(args) == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_detection_metrics_rejects_inconsistent_receipts_and_counts_unselected():
+    evidence = _detector_evaluation()
+    report = evidence["mutation_reports"][0]["report"]
+    report.update(candidate_total=3, all_candidates_selected=False)
+    metrics = xprobe.detection_metrics(evidence["cases"], mutation_reports=evidence["mutation_reports"])
+    assert not metrics["complete"]
+    assert metrics["metrics"]["mutation_detection"]["unselected"] == 1
+    report["detected"] += 1
+    with pytest.raises(ValueError, match="inconsistent mutation"):
+        xprobe.detection_metrics(evidence["cases"], mutation_reports=evidence["mutation_reports"])
+    with pytest.raises(ValueError, match="unknown or nonpositive"):
+        xprobe.detection_metrics(evidence["cases"], manual_findings=[
+            {"id": "manual", "prior_scan": "missed", "regression_id": "normal-0"},
+        ])

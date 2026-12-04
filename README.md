@@ -138,6 +138,39 @@ Column is the AST's one-based UTF-8 byte offset. Existing bounded discovery
 and exit codes (0 clean, 1 findings, 2 incomplete) are reused. After migration,
 use the existing mutation probe to test that a reintroduced call is rejected.
 
+## Detector effectiveness and manual-discovery feedback
+
+`detection_metrics(cases, mutation_reports=..., manual_findings=...)`
+aggregates observed, labeled test cases. Use `flagged: true/false/null` for
+detected/not detected/inconclusive (not run, error or incomplete scan).
+Use kinds `seeded` (intentional fault), `normal` (known negative),
+`recurrence` (reintroduced retired fault) and `manual_replay` (known real
+finding replay). Each case has a unique `id`. Each mutation report is
+`{"id": "...", "report": <existing probe_reference_mutations receipt>}`.
+For manual findings supply a unique id, prior_scan ("missed" only with an
+observed prior miss, otherwise "not_run"), and regression_id (positive case
+id or null). Historical manual counts are not estimates of all latent defects.
+
+The output `xprobe-detection-metrics/1` includes numerators, denominators,
+rates (0..1, null when not measured), totals and inconclusive counts.
+Mutation errors and unselected candidates are excluded from the conclusive
+denominator but prevent a complete pass. Manual findings remain pending until
+a linked regression actually detects them. A 100% sampled rate alone is not a
+pass, nor does it establish general semantic equivalence or zero defects.
+
+```sh
+python -S xprobe.py --detection-metrics evidence.json
+```
+
+The input object has schema `xprobe-detection-evidence/1` and arrays
+`cases`, `mutation_reports`, `manual_findings`. Exit 0 means complete and
+passing, 1 complete with failed checks or unresolved manual findings, 2
+invalid or incomplete evidence. Existing convention-discovery tests evaluate
+the metrics and preserve JSON as `xprobe_detection_metrics` and
+`xprobe_detection_evidence` testsuite properties in the existing JUnit
+artifact. The first manual replay uses three fixed Aoi source excerpts (not
+an entire live checkout), and controlled seeded/normal/reintroduced cases.
+
 ## Seeded reference mutation probes
 
 `probe_reference_mutations` tests the strength of a caller-supplied acceptance
