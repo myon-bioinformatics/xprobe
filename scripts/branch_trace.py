@@ -1,4 +1,5 @@
 """Stdlib-only CPython branch measurement for tests and their CLI subprocesses."""
+import argparse
 import dis
 import json
 import os
@@ -114,15 +115,27 @@ def read_trace(dest):
     return {path: (set(lines), set(map(tuple, arcs))) for path, (lines, arcs) in data.items()}
 
 
-if __name__ == "__main__":
-    dest, targets, script, *args = sys.argv[1:]
-    sys.argv = [script, *args]
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dest", type=Path, help="trace receipt JSON path")
+    parser.add_argument("targets", type=json.loads, help="JSON array of target source paths")
+    parser.add_argument("script", help="Python script to execute")
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments forwarded to the script")
+    args = parser.parse_args(argv)
+    if not isinstance(args.targets, list) or not all(isinstance(path, str) for path in args.targets):
+        parser.error("targets must be a JSON array of paths")
+    sys.argv = [args.script, *args.args]
     sys.path[0] = os.getcwd()
-    trace = BranchTrace(json.loads(targets))
+    trace = BranchTrace(args.targets)
     trace.start()
     try:
-        runpy.run_path(script, run_name="__main__")
+        runpy.run_path(args.script, run_name="__main__")
     finally:
         trace.stop()
         data = {p: (sorted(trace.lines[p]), sorted(trace.arcs[p])) for p in trace.lines}
-        Path(dest).write_text(json.dumps(data), encoding="utf-8")
+        args.dest.write_text(json.dumps(data), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

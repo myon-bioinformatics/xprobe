@@ -37,3 +37,15 @@ def test_large_conditional_in_loop_keeps_all_four_arcs(tmp_path):
     lines, arcs = read_trace(dest)[path]
     assert 4 in lines
     assert arcs == expected
+
+
+def test_trace_cli_declares_arguments_and_rejects_invalid_targets(tmp_path):
+    import sys
+
+    entry = Path(__file__).resolve().parents[1] / "scripts/branch_trace.py"
+    help_result = subprocess.run([sys.executable, "-S", str(entry), "--help"], capture_output=True, text=True)
+    assert help_result.returncode == 0 and "targets" in help_result.stdout
+    dest = tmp_path / "receipt.json"
+    invalid = subprocess.run([sys.executable, "-S", str(entry), str(dest), '{}', 'unused.py'],
+                             capture_output=True, text=True)
+    assert invalid.returncode == 2 and not dest.exists()
