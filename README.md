@@ -795,6 +795,14 @@ string-based references remain detectable. Vary one factor at a time (file
 name, identifiers, then combinations) to attribute failures; record the
 manifest and provider revisions with the test evidence.
 
+`relocation_factor_cases(["module", "function", "asset"], seed=42,
+max_order=3, combination_count=4)` plans all single-factor cases first,
+then a bounded, reproducible selection of declared combinations. Group
+coordinated edits (e.g. module move and its static import rename) under one
+factor ID. The caller composes the declared edits and runs `relocation_probe`
+for each case. `all_candidates_selected` describes plan selection only;
+actual execution, mutation coverage and observed results remain separate.
+
 
 #### Deletion mutation (removal of a redundant provider)
 
