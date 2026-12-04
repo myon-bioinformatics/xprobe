@@ -220,3 +220,66 @@ class TextRuntimeTests(unittest.TestCase):
         self.assertFalse(report['roundtrip'])
         self.assertEqual(bytes.fromhex(report['source_hex']), raw)
         self.assertTrue(report['warnings'])
+
+
+class ReferenceMutationTests(unittest.TestCase):
+    def test_real_import_detector_and_surviving_comment(self):
+        source = "import current\nfrom current import api\n# current\n"
+        check = lambda text: not xprobe.python_import_references(text, names="retired")
+        result = xprobe.probe_reference_mutations(
+            source, replacements=[("current", "retired")], check=check, seed=7)
+        self.assertEqual((result["candidate_total"], result["detected"], result["survived"]), (3, 2, 1))
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["all_candidates_selected"])
+        self.assertEqual([m["line"] for m in result["mutations"] if m["status"] == "survived"], [3])
+        self.assertEqual(result, xprobe.probe_reference_mutations(
+            source, replacements=[("current", "retired")], check=check, seed=7))
+        self.assertNotIn(source, json.dumps(result))
+
+    def test_seed_selection_and_single_site_faults(self):
+        source = "current " * 10
+        calls = []
+        def check(value):
+            calls.append(value)
+            return "retired" not in value
+
+        def run(seed, count):
+            return xprobe.probe_reference_mutations(
+                source, replacements=[("current", "retired")], check=check, seed=seed, count=count)
+
+        self.assertEqual(run(42, 3)["mutations"], run(42, 5)["mutations"][:3])
+        self.assertNotEqual(run(42, 3)["mutations"], run(43, 3)["mutations"])
+        self.assertTrue(all(text == source or text.count("retired") == 1 for text in calls))
+        report = run(42, 3)
+        self.assertTrue(report["passed"])
+        self.assertFalse(report["all_candidates_selected"])
+        self.assertEqual(report["selected_count"], 3)
+
+    def test_missing_baseline_and_errors_are_not_detection(self):
+        def run(check, replacements=(("current", "retired"),)):
+            return xprobe.probe_reference_mutations("current", replacements=replacements, check=check)
+
+        self.assertEqual(run(lambda _: False)["status"], "baseline_rejected")
+        self.assertEqual(run(lambda _: True, (("missing", "retired"),))["status"], "missing_reference")
+        def broken(value):
+            if value == "retired":
+                raise RuntimeError("not a rejection verdict")
+            return True
+        result = run(broken)
+        self.assertEqual((result["status"], result["errors"], result["detected"]), ("incomplete", 1, 0))
+        self.assertFalse(result["passed"])
+        self.assertEqual(run(lambda _: 1)["status"], "incomplete")
+
+    def test_invalid_rules_and_budgets_execute_no_check(self):
+        for options in (
+            {"seed": True}, {"count": 0}, {"max_candidates": 1},
+            {"replacements": [("current", "current")]},
+            {"replacements": [("current", "retired"), ("current", "retired")]},
+            {"max_bytes": 5},
+        ):
+            with self.subTest(options=options):
+                with self.assertRaises(ValueError):
+                    xprobe.probe_reference_mutations(
+                        "current current", **({"replacements": [("current", "retired")],
+                        "check": lambda _: self.fail("invalid input executed the check")} | options))
+
