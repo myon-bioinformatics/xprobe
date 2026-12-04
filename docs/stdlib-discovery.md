@@ -193,3 +193,16 @@ not proof of equivalent behavior, a required dependency, or permission to
 delete. Different algorithms with the same outputs can remain undetected.
 Confirm the responsible provider and real consumer behavior before adding
 a reviewed ownership rule; exclude intentional locked copies and evidence.
+
+The composed negative-control regression
+`test_deliberate_duplicate_injection_and_retirement` starts with separate
+provider and consumer roots, injects a clone using the real
+`rename_python_names()` mutator, and expects exact detection to miss it
+while the renamed CLI exits 1. It excludes an intentional vendor copy and
+rejects a distinct external operation. The same fixture then observes an
+actual Python consumer with `relocation_probe(delete_files=...)`: deletion
+fails with the stale import and succeeds after switching to the canonical
+provider. Finally the removed clone leaves a clean scan (exit 0). The test
+does not establish general semantic equivalence or prove all other consumers
+are independent; it validates the detection-to-retirement mechanism with a
+controlled, reproducible counterexample.

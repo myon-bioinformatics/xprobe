@@ -626,3 +626,72 @@ def test_call_reference_cli_reuses_bounded_discovery(tmp_path, capsys):
         xprobe.discover_call_references(tmp_path, names=())
     with pytest.raises(TypeError):
         xprobe.discover_call_references(tmp_path, names="run_path", argument_patterns="*.py")
+
+
+def test_deliberate_duplicate_injection_and_retirement(tmp_path, capsys):
+    """Prove detection after real NAME-token mutation and safe retirement by observation."""
+    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    provider, consumer = tmp_path / "provider", tmp_path / "consumer"
+    provider.mkdir()
+    consumer.mkdir()
+    source = b"def compute(values, scale):\n    result = [value * scale for value in values]\n    return sum(result)\n"
+    (provider / "canonical.py").write_bytes(source)
+    (consumer / "entry.py").write_text(
+        "from provider.canonical import compute\nprint(compute([2, 3], 4))\n", encoding="utf-8")
+    vendor = consumer / "vendor"
+    vendor.mkdir()
+    (vendor / "canonical.py").write_bytes(source)
+    args = ["--duplicate-symbols", "--root", str(provider), "--root", str(consumer),
+            "--exclude-dir", "vendor", "--duplicate-fingerprint", "renamed"]
+
+    def scan(status):
+        assert xprobe.main(args) == status
+        result = json.loads(capsys.readouterr().out)
+        assert result["complete"]
+        return result["groups"]
+
+    assert scan(0) == []
+    renamed = xprobe.rename_python_names(source, {
+        "compute": "measure", "values": "samples", "scale": "factor",
+        "result": "terms", "value": "sample",
+    })
+    rogue = consumer / "rogue.py"
+    rogue.write_bytes(renamed)
+    (consumer / "different.py").write_bytes(renamed.replace(b"sum(terms)", b"max(terms)"))
+    exact = xprobe.duplicate_python_symbols([provider, consumer], exclude_dirs=("vendor",))
+    assert exact["complete"] and exact["groups"] == []
+    group, = scan(1)
+    assert {(r["path"], r["name"]) for r in group["definitions"]} == {
+        ("canonical.py", "compute"), ("rogue.py", "measure"),
+    }
+
+    files = {name: name for name in ("provider/canonical.py", "consumer/rogue.py",
+                                      "consumer/entry.py", "consumer/different.py")}
+
+    def observe(workspace, placements):
+        result = cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-m", "consumer.entry")),
+            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096,
+        )
+        assert result.stdout.strip() == b"20"
+        return result.stdout
+
+    # The same numeric result does not imply the old provider can be removed yet.
+    entry = consumer / "entry.py"
+    entry.write_text("from consumer.rogue import measure\nprint(measure([2, 3], 4))\n",
+                     encoding="utf-8")
+    blocked = xprobe.relocation_probe(tmp_path, files, observe=observe,
+                                     delete_files=["consumer/rogue.py"])
+    assert blocked["status"] == "deletion_failed"
+    assert blocked["error_type"] == "CalledProcessError"
+    assert rogue.read_bytes() == renamed
+    entry.write_text("from provider.canonical import compute\nprint(compute([2, 3], 4))\n",
+                     encoding="utf-8")
+    verified = xprobe.relocation_probe(tmp_path, files, observe=observe,
+                                      delete_files=["consumer/rogue.py"])
+    assert verified["status"] == "pass"
+    assert verified["baseline_sha256"] == verified["candidate_sha256"]
+    assert rogue.read_bytes() == renamed
+    rogue.unlink()
+    assert scan(0) == []
+    assert (vendor / "canonical.py").read_bytes() == source
