@@ -1311,8 +1311,11 @@ def _python_import_calls(source, tree):
         suppress_calls = False
 
         def enter(self, node, name, body, kind="function"):
+            synthetic = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+            # Python 3.15 brackets compiler-generated names; declared names stay exact.
+            names = (name, "<" + name + ">") if isinstance(node, synthetic) else (name,)
             candidates = [child for child in self.scope.get_children()
-                          if child not in parents and child.get_name() == name
+                          if child not in parents and child.get_name() in names
                           and child.get_lineno() == node.lineno and child.get_type() == kind]
             if not candidates:
                 raise ValueError(f"unsupported import-resolution scope: {name}:{node.lineno}")
@@ -1391,7 +1394,8 @@ def _python_import_calls(source, tree):
                 if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)
             }
             self.in_comprehension = True
-            if name == "genexpr" or any(child.get_name() == name and child.get_lineno() == node.lineno
+            if name == "genexpr" or any(child.get_name() in (name, "<" + name + ">")
+                                       and child.get_lineno() == node.lineno
                                        for child in self.scope.get_children()):
                 self.enter(node, name, body)
             else:
