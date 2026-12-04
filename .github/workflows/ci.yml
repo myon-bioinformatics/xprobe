@@ -38,6 +38,18 @@ jobs:
           case: >-
             {"script":"xprobe.py","args":["--junit","tests/fixtures/native_error_sweep/kotlin-original-junit.xml","--format","json"]}
 
+      - name: Relocation acceptance (Python 3.12)
+        if: ${{ !cancelled() }}
+        run: uv run --locked --python 3.12 pytest -q tests/test_relocation_probe.py --junitxml reports/relocation-3.12.xml
+      - name: Preserve relocation acceptance JUnit
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-report-relocation-py3.12
+          path: reports/relocation-3.12.xml
+          if-no-files-found: error
+          retention-days: 14
+
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -71,6 +83,7 @@ jobs:
               "portable_output": ["tests/test_portable_output.py"],
               "pytest_adapter": ["tests/test_pytest_adapter.py"],
               "pytest_receipt": ["tests/test_pytest_receipt.py"],
+              "relocation_probe": ["tests/test_relocation_probe.py"],
               "text_decoding": ["tests/test_text_decoding.py"],
               "xgrep": ["tests/test_xgrep.py"],
               "xprobe": ["tests/test_xprobe.py"],
@@ -207,7 +220,7 @@ jobs:
     with:
       producer-failed: ${{ contains(needs.*.result, 'failure') }}
       commit-sha: ${{ github.sha }}
-      expected-reports: '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-macos-latest-py3.15/junit.xml"]'
+      expected-reports: '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-macos-latest-py3.15/junit.xml","test-report-relocation-py3.12/relocation-3.12.xml"]'
       artifact-pattern: "test-report-*"
       output-artifact: failure-identity
 
