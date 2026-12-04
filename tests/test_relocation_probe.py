@@ -506,6 +506,7 @@ def test_mutation_receipt_does_not_claim_candidate_after_baseline_failure(tmp_pa
     assert len(calls) == 1 and not calls[0].exists()
 
 def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_path):
+    import os
     import sys
     from xprobe import relocation_factor_cases
     from scripts.xprobe_support import load_vendored
@@ -513,7 +514,9 @@ def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_pat
     cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     originals = {
         "provider.py": b"def calculate(): return 42\n",
-        "caller.py": b"import provider\nprint(provider.calculate())\n",
+        "caller.py": (b"import provider\nfrom pathlib import Path\nimport sys\n"
+                      b"print(provider.calculate())\n"
+                      b"print(Path(sys.argv[1]).read_text(encoding='utf-8'))\n"),
         "input.txt": b"payload",
     }
     for name, data in originals.items():
@@ -531,10 +534,14 @@ def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_pat
     assert sample["selected_count"] == 4
 
     def observe(workspace, placements):
+        env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+        env.update({key: str(workspace) for key in ("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
+        asset = placements["input.txt"].relative_to(workspace).as_posix()
         result = cli.run_command_bytes(
-            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["caller.py"]))),
-            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096)
-        return result.stdout + placements["input.txt"].read_bytes()
+            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["caller.py"]), asset)),
+            cwd=workspace, env=cli.build_env(env, inherit=False),
+            stdin=b"", timeout=10, max_output_bytes=4096)
+        return result.stdout
 
     def run(case):
         selected = case["factors"]
@@ -560,15 +567,42 @@ def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_pat
             2 if "function" in case["factors"] else int("module" in case["factors"]))
     assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
 
-    # Leave a hidden dynamic reference; the coordinated lexical edits are real
-    # but do not rewrite the literal. Only function-changing trials should fail.
-    (tmp_path / "caller.py").write_bytes(
-        originals["caller.py"] + b"print(getattr(provider, 'calculate')())\n")
+    # The caller, not the observer, must consume the asset. An undeclared
+    # fixed relative path works at baseline but breaks only asset-changing trials.
+    faults = (
+        (b"print(getattr(provider, 'calculate')())\n", {"function"}),
+        (b"print(Path('input.txt').read_text(encoding='utf-8'))\n", {"asset"}),
+        (b"print(getattr(provider, 'calculate')())\n"
+         b"print(Path('input.txt').read_text(encoding='utf-8'))\n", {"function", "asset"}),
+    )
+    for suffix, broken_factors in faults:
+        faulty = originals["caller.py"] + suffix
+        (tmp_path / "caller.py").write_bytes(faulty)
+        for case in plan["cases"]:
+            report = run(case)
+            expected = "relocated_failed" if broken_factors.intersection(case["factors"]) else "pass"
+            assert report["status"] == expected, (case, report)
+            assert report["baseline_sha256"] is not None
+            assert report["candidate_attempted"]
+        assert (tmp_path / "caller.py").read_bytes() == faulty
+
+    # A successful process that exposes the changed layout is different from
+    # an execution failure. Do not normalize the path away in this observer.
+    (tmp_path / "caller.py").write_bytes(originals["caller.py"] + b"print(sys.argv[1])\n")
     for case in plan["cases"]:
-        expected = "relocated_failed" if "function" in case["factors"] else "pass"
-        assert run(case)["status"] == expected
+        report = run(case)
+        expected = "output_changed" if "asset" in case["factors"] else "pass"
+        assert report["status"] == expected, (case, report)
+        assert report["candidate_attempted"]
+
+    (tmp_path / "caller.py").write_bytes(originals["caller.py"] + b"raise RuntimeError('baseline')\n")
+    report = run(plan["cases"][0])
+    assert report["status"] == "baseline_failed"
+    assert not report["candidate_attempted"]
     assert (tmp_path / "provider.py").read_bytes() == originals["provider.py"]
+    assert (tmp_path / "input.txt").read_bytes() == originals["input.txt"]
     assert not (tmp_path / "probe_module.py").exists()
+    assert not (tmp_path / "assets").exists()
 
 
 @pytest.mark.parametrize("ids, options", [
