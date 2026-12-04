@@ -627,3 +627,34 @@ Only `xprobe.py` is installed; development dependency groups are not runtime req
 ## Shared CPython branch-trace helper
 
 `scripts/branch_trace.py` owns the standard-library-only opcode branch tracer formerly maintained independently in TaxOntOy and OnTautoLogy. Consumers lock the exact source and license, and keep their own selection of target modules, trace receipt aggregation and coverage policies. The provider tests the large-jump and subprocess contracts. This helper is separate from the installed single-file xprobe CLI; it does not add a runtime dependency. CPython bytecode-version regressions must be diagnosed here rather than patched independently in consumers.
+
+### Relocation probe
+
+`relocation_probe(root, files, observe=...)` checks whether a declared set of
+files remains usable after placement changes. It snapshots the declared bytes,
+stages the original layout in a temporary directory, cleans it up, and stages
+the relocated layout in a different temporary directory with spaces and Unicode
+in its name. It never moves the source checkout or copies undeclared files.
+
+```python
+from xprobe import relocation_probe
+
+report = relocation_probe(
+    checkout,
+    {"scripts/tool.py": "talklib/tool.py"},
+    observe=lambda workspace, paths: paths["scripts/tool.py"].read_bytes(),
+)
+```
+
+For real integration checks, supply an observer that runs the declared entry
+with cli_args in a fresh process, sets cwd/environment explicitly, raises on
+nonzero exit/timeout, and returns comparable domain output bytes (not timings
+or temporary absolute paths). A pass covers only that manifest and observer.
+`baseline_failed` is inconclusive; `relocated_failed` and `output_changed`
+are relocation regression candidates. The result contains output digests and
+exception type, not raw output or exception messages. Keep detailed sanitized
+command evidence in the caller. No shell, dependency discovery, network access,
+or OS sandbox is provided by this API; use trusted callbacks and source trees.
+A source-checkout acceptance test is still needed to detect missing manifest
+files. Source paths must be relative regular files without symlinks; bytes are
+bounded by max_bytes. No old-directory alias is generated.
