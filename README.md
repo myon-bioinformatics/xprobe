@@ -25,6 +25,12 @@ with source/run identities, original diagnostics and explicit unobserved cases.
 
 ### Read-only XML inventory
 
+`openxml_relationship_target(relationship_member, target)` resolves internal OPC URIs without I/O.
+`openxml_relationships(xml_bytes, relationship_member)` returns ordered IDs, types, modes,
+resolved ZIP member names and findings using the same decoder as `inspect_openxml`.
+External URLs are not fetched or returned. Editing callers validate their selected type
+and existence against the package; xprobe does not mutate Office documents.
+
 `python -S xprobe.py --xml-inventory input.xml` (or `--xml-inventory -` for stdin)
 counts expanded XML element/attribute names, namespace declarations, text/CDATA
 runs, comments, processing instructions and mixed content without reporting

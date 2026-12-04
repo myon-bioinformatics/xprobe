@@ -19,6 +19,7 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "load_emoji_names", "hidden_text", "hidden_text_rules", "strip_hidden", "hidden_text_scan",
            "mojibake_text", "restore_mojibake", "mojibake_scan", "decode_text", "readable_text",
            "python_symbols", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
+           "openxml_relationship_target", "openxml_relationships",
            "python_import_references", "discover_import_references"]
 
 
@@ -3007,6 +3008,106 @@ def xml_inventory(raw, *, max_bytes=1024 * 1024, max_depth=64, max_nodes=20000):
             "mixed_content_elements": mixed}
 
 
+def _relationship_source_dir(part):
+    """Return the owning part directory for an OPC relationship member."""
+    import posixpath
+
+    if (type(part) is not str or not part or "\\" in part
+            or any(p in ("", ".", "..") for p in part.split("/"))):
+        raise ValueError("invalid_rels_path")
+    if part == "_rels/.rels":
+        return ""
+    # Root-level source parts use _rels/name.xml.rels; nested parts
+    # use directory/_rels/name.xml.rels.
+    parent, _, rel_file = part.rpartition("/")
+    if not (parent == "_rels" or parent.endswith("/_rels")):
+        raise ValueError("invalid_rels_path")
+    if not rel_file.endswith(".rels") or rel_file == ".rels":
+        raise ValueError("invalid_rels_path")
+    return posixpath.dirname(parent)
+
+
+def openxml_relationship_target(part, target):
+    """Resolve an internal OPC relationship URI to a ZIP member, without I/O.
+
+    The part is the relationship member, not the owning document. Relative
+    and package-absolute paths are supported; escaping the package, external
+    URLs, invalid percent encoding, backslashes and query strings are rejected.
+    A fragment is not part of the target member name.
+    """
+    import posixpath
+    from urllib.parse import unquote, urlsplit
+
+    directory = _relationship_source_dir(part)
+    if (type(target) is not str or not target or len(target) > 16384
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in target)
+            or "\\" in target or re.search(r"%(?![0-9a-fA-F]{2})", target)):
+        raise ValueError("invalid_target")
+    try:
+        url = urlsplit(target)
+        path = unquote(url.path, errors="strict")
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("invalid_target") from exc
+    if (url.scheme or url.netloc or url.query or not path or "\\" in path
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)):
+        raise ValueError("invalid_target")
+    # Keep package-absolute paths relative until after normalization so
+    # '/../../x' cannot be silently clamped to '/x'.
+    resolved = posixpath.normpath(
+        path[1:] if path.startswith("/") else posixpath.join(directory, path))
+    if (resolved in (".", "..") or resolved.startswith(("../", "/"))
+            or path.endswith("/")):
+        raise ValueError("invalid_target")
+    return resolved
+
+
+def _relationship_rows(root, part):
+    """Shared relationship decoder; issues have the existing probe vocabulary."""
+    ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    rows, issues = [], []
+    if root.tag != ns + "Relationships":
+        return rows, [{"kind": "invalid_relationships_root", "part": part}]
+    try:
+        _relationship_source_dir(part)
+    except ValueError:
+        return rows, [{"kind": "invalid_rels_path", "part": part}]
+    seen = set()
+    for rel in root:
+        if rel.tag != ns + "Relationship":
+            issues.append({"kind": "invalid_relationship", "part": part})
+            continue
+        identity = rel.get("Id")
+        if not identity or identity in seen:
+            issues.append({"kind": "duplicate_or_empty_id", "part": part})
+        seen.add(identity)
+        mode, target = rel.get("TargetMode", "Internal"), rel.get("Target", "")
+        row = {"id": identity, "type": rel.get("Type"), "mode": mode, "member": None}
+        rows.append(row)
+        if mode == "External":
+            continue
+        try:
+            if mode != "Internal":
+                raise ValueError("invalid_target")
+            row["member"] = openxml_relationship_target(part, target)
+        except ValueError:
+            issues.append({"kind": "invalid_target", "part": part})
+    return rows, issues
+
+
+def openxml_relationships(raw, part, *, max_bytes=1024 * 1024):
+    """Return ordered relationship identities/types/resolved members and findings.
+
+    Use this read-only decoder in editing consumers; no target is fetched or
+    extracted. External target text is omitted. Consumers choose allowed types,
+    require findings to be empty, and check selected members against their ZIP.
+    """
+    _limit(max_bytes, "max_bytes")
+    xml_inventory(raw, max_bytes=max_bytes)
+    root = ET.fromstring(raw)
+    rows, issues = _relationship_rows(root, part)
+    return {"relationships": rows, "issues": issues}
+
+
 def inspect_openxml(source, *, max_members=2000, max_xml_bytes=2_000_000,
                     max_total_bytes=64_000_000):
     """Read-only, bounded OOXML ZIP structure probe; not an Office conformance check.
@@ -3015,15 +3116,12 @@ def inspect_openxml(source, *, max_members=2000, max_xml_bytes=2_000_000,
     No text/cell contents are returned. Accept a path or bytes, without extracting.
     """
     import io
-    import posixpath
-    from urllib.parse import unquote, urlsplit
     from zipfile import ZipFile, BadZipFile
 
     for name, limit in (("max_members", max_members), ("max_xml_bytes", max_xml_bytes),
                         ("max_total_bytes", max_total_bytes)):
         _limit(limit, name)
     package = io.BytesIO(bytes(source)) if isinstance(source, (bytes, bytearray, memoryview)) else source
-    rel_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
     issues, parts, relationships = [], [], 0
     try:
         with ZipFile(package) as archive:
@@ -3072,47 +3170,12 @@ def inspect_openxml(source, *, max_members=2000, max_xml_bytes=2_000_000,
                     issues.append({"kind": "invalid_content_types_root", "part": name})
                 if not name.endswith(".rels"):
                     continue
-                if root.tag != rel_ns + "Relationships":
-                    issues.append({"kind": "invalid_relationships_root", "part": name})
-                    continue
-                if name == "_rels/.rels":
-                    source_dir = ""
-                elif "/_rels/" in name:
-                    parent, rel_file = name.rsplit("/_rels/", 1)
-                    if not rel_file.endswith(".rels"):
-                        issues.append({"kind": "invalid_rels_path", "part": name})
-                        continue
-                    source_dir = posixpath.dirname(parent + "/" + rel_file[:-5])
-                else:
-                    issues.append({"kind": "invalid_rels_path", "part": name})
-                    continue
-                seen_ids = set()
-                for rel in root:
-                    if rel.tag != rel_ns + "Relationship":
-                        issues.append({"kind": "invalid_relationship", "part": name})
-                        continue
-                    relationships += 1
-                    rel_id = rel.get("Id")
-                    if not rel_id or rel_id in seen_ids:
-                        issues.append({"kind": "duplicate_or_empty_id", "part": name})
-                    seen_ids.add(rel_id)
-                    mode, target = rel.get("TargetMode", "Internal"), rel.get("Target", "")
-                    if mode == "External":
-                        continue
-                    if mode != "Internal" or not target:
-                        issues.append({"kind": "invalid_target", "part": name})
-                        continue
-                    url = urlsplit(target)
-                    decoded = unquote(url.path)
-                    if url.scheme or url.netloc or "\\" in decoded or not decoded:
-                        issues.append({"kind": "invalid_target", "part": name})
-                        continue
-                    resolved = posixpath.normpath(
-                        decoded.lstrip("/") if decoded.startswith("/")
-                        else posixpath.join(source_dir, decoded))
-                    if resolved in (".", "..") or resolved.startswith("../"):
-                        issues.append({"kind": "invalid_target", "part": name})
-                    elif resolved not in names:
+                rows, findings = _relationship_rows(root, name)
+                relationships += len(rows)
+                issues.extend(findings)
+                for row in rows:
+                    resolved = row["member"]
+                    if resolved is not None and resolved not in names:
                         issues.append({"kind": "missing_target", "part": name, "target": resolved})
             return {"kind": kind, "members": len(names), "xml_parts": parts,
                     "relationships": relationships, "issues": issues}
