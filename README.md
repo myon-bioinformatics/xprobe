@@ -118,12 +118,38 @@ no explicit references were found in the selected scope; 1 means findings;
 and names are supported. Limits are per root. A clean static scan is not proof
 of a valid import graph or full migration.
 
+## Seeded reference mutation probes
+
+`probe_reference_mutations` tests the strength of a caller-supplied acceptance
+check: replace one observed reference at a time with an explicitly declared
+old path, alias, configuration key or another fault. The baseline must pass.
+The same seed and count replay the selected edits; an exception is incomplete
+evidence, not a detection. The report records source and mutant hashes, rule
+index, line/column, selected and total candidates, and surviving mutants.
+An absent declared reference fails rather than silently achieving coverage.
+
+```python
+from xprobe import probe_reference_mutations, python_import_references
+report = probe_reference_mutations(
+    "import current_api\nfrom current_api import run",
+    replacements=[("current_api", "retired_api")],
+    check=lambda text: not python_import_references(text, names="retired_api"),
+    seed=42, count=32,
+)
+assert report["passed"] and report["all_candidates_selected"]
+```
+
+A surviving mutant is a candidate test or coupling gap, not proof of dead
+code. Use existing static discovery for real stale references; use explicit
+consumer checks for runtime contracts. No target files are modified and no
+commands are run by the probe. Callers must supply a side-effect-safe check.
+
 ## Supported / unsupported
 
 - File search excludes hidden entries by default, skips symlinks/special files, binary/NUL, oversized and undecodable files. Explicit root files are searched regardless of their name. Skips and read errors are distinct from an empty match set.
 - Positive byte/match limits are required. File truncation is reported only if another match exists after the limit. `search_text` returns a capped list; it has no truncation metadata.
 - Regex uses Python `re`, without a timeout. Patterns and directory trees should be trusted. Filesystem races are not isolated; this is not a hardened sandbox for hostile changing trees.
-- No `.gitignore` interpretation, multiline regex, overlap search, AST/semantic analysis, automatic target discovery, fuzzing engine or subprocess execution.
+- No `.gitignore` interpretation, multiline regex, overlap search, AST/semantic analysis, automatic target discovery, unrestricted fuzzing engine or subprocess execution.
 - `run_cases` validates all case specifications before calling the target. It runs in the current process: targets can have side effects or hang. There is no rollback, isolation or timeout. `KeyboardInterrupt` and `SystemExit` propagate. Empty case lists pass vacuously; they do not prove coverage.
 - Expected-value comparisons use Python equality. Results may contain arbitrary Python values and are not necessarily JSON serializable.
 
