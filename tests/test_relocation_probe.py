@@ -504,3 +504,81 @@ def test_mutation_receipt_does_not_claim_candidate_after_baseline_failure(tmp_pa
     assert report["candidate_attempted"] is False
     assert report["relocated_sha256"] is None
     assert len(calls) == 1 and not calls[0].exists()
+
+def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_path):
+    import sys
+    from xprobe import relocation_factor_cases
+    from scripts.xprobe_support import load_vendored
+
+    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    originals = {
+        "provider.py": b"def calculate(): return 42\n",
+        "caller.py": b"import provider\nprint(provider.calculate())\n",
+        "input.txt": b"payload",
+    }
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+    factors = ["module", "function", "asset"]
+    plan = relocation_factor_cases(factors, seed=42, max_order=3, combination_count=4)
+    assert plan == relocation_factor_cases(list(reversed(factors)), seed=42,
+                                          max_order=3, combination_count=4)
+    assert plan["candidate_total"] == plan["selected_count"] == 7
+    assert plan["all_candidates_selected"]
+    assert all(len(case["factors"]) == 1 for case in plan["cases"][:3])
+    sample = relocation_factor_cases(factors, seed=42, max_order=3, combination_count=1)
+    assert sample["cases"] == plan["cases"][:4]
+    assert not sample["all_candidates_selected"]
+    assert sample["selected_count"] == 4
+
+    def observe(workspace, placements):
+        result = cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["caller.py"]))),
+            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096)
+        return result.stdout + placements["input.txt"].read_bytes()
+
+    def run(case):
+        selected = case["factors"]
+        files = {name: name for name in originals}
+        names = {}
+        if "module" in selected:
+            files["provider.py"] = "probe_module.py"
+            names.setdefault("caller.py", {})["provider"] = "probe_module"
+        if "function" in selected:
+            for name in ("provider.py", "caller.py"):
+                names.setdefault(name, {})["calculate"] = "probe_fn"
+        if "asset" in selected:
+            files["input.txt"] = "assets/input.txt"
+        return relocation_probe(tmp_path, files, observe=observe, python_renames=names or None)
+
+    for case in plan["cases"]:
+        report = run(case)
+        assert report["status"] == "pass", (case, report)
+        assert report["candidate_attempted"]
+        assert report["mutation_plan"]["relative_paths_changed"] == (
+            int("module" in case["factors"]) + int("asset" in case["factors"]))
+        assert report["mutation_plan"]["contents_changed"] == (
+            2 if "function" in case["factors"] else int("module" in case["factors"]))
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+
+    # Leave a hidden dynamic reference; the coordinated lexical edits are real
+    # but do not rewrite the literal. Only function-changing trials should fail.
+    (tmp_path / "caller.py").write_bytes(
+        originals["caller.py"] + b"print(getattr(provider, 'calculate')())\n")
+    for case in plan["cases"]:
+        expected = "relocated_failed" if "function" in case["factors"] else "pass"
+        assert run(case)["status"] == expected
+    assert (tmp_path / "provider.py").read_bytes() == originals["provider.py"]
+    assert not (tmp_path / "probe_module.py").exists()
+
+
+@pytest.mark.parametrize("ids, options", [
+    ([], {}), (["a", "a"], {}), (["a+b"], {}), (["a"], {"seed": True}),
+    (["a"], {"seed": 2**63}), (["a"], {"max_order": 0}),
+    (["a"], {"combination_count": -1}), (["a"], {"combination_count": True}),
+])
+def test_relocation_factor_plan_rejects_invalid_declarations(ids, options):
+    from xprobe import relocation_factor_cases
+
+    with pytest.raises(ValueError):
+        relocation_factor_cases(ids, **options)
+

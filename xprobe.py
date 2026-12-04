@@ -23,7 +23,7 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "python_import_references", "discover_import_references", "duplicate_python_symbols",
            "python_call_references", "discover_call_references",
            "probe_reference_mutations", "relocation_probe", "rename_python_names",
-           "detection_metrics", "python_scope_bindings"]
+           "detection_metrics", "python_scope_bindings", "relocation_factor_cases"]
 
 
 
@@ -243,6 +243,47 @@ def _delete_python_definitions(source, names):
         return candidate
     except SyntaxError as exc:
         raise ValueError("invalid Python definition deletion") from exc
+
+
+def relocation_factor_cases(factor_ids, *, seed=0, combination_count=32, max_order=2):
+    """Plan single-factor trials then reproducibly select declared combinations.
+
+    Factor IDs name caller-defined, internally coordinated changes; no
+    names, paths or dependencies are guessed. The caller composes each
+    plan and invokes relocation_probe. Selection completeness is not a
+    statement about execution or mutation effectiveness.
+    """
+    from hashlib import sha256
+    from itertools import combinations
+
+    if (not isinstance(factor_ids, (list, tuple)) or not 1 <= len(factor_ids) <= 12
+            or any(not isinstance(name, str)
+                   or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) is None
+                   for name in factor_ids)
+            or len(set(factor_ids)) != len(factor_ids)):
+        raise ValueError("expected 1..12 unique explicit factor IDs")
+    if type(seed) is not int or not -(2**63) <= seed < 2**63:
+        raise ValueError("expected signed 64-bit integer seed")
+    if type(combination_count) is not int or not 0 <= combination_count <= 4095:
+        raise ValueError("combination_count must be an integer in 0..4095")
+    if type(max_order) is not int or not 1 <= max_order <= 12:
+        raise ValueError("max_order must be an integer in 1..12")
+    names = sorted(factor_ids)
+    combos = [group for size in range(2, min(max_order, len(names)) + 1)
+              for group in combinations(names, size)]
+    def order(group):
+        # Rank a stable serialization, not an interpreter-specific shuffle.
+        encoded = json.dumps([seed, *group], separators=(",", ":")).encode("ascii")
+        return sha256(encoded).digest(), group
+
+    selected = sorted(combos, key=order)[:combination_count]
+    cases = [(name,) for name in names] + selected
+    return {"schema": "xprobe-relocation-factors/1", "seed": seed,
+            "max_order": max_order, "combination_count": combination_count,
+            "candidate_total": len(names) + len(combos),
+            "selected_count": len(cases),
+            "all_candidates_selected": len(selected) == len(combos),
+            "cases": [{"id": "+".join(group), "factors": list(group)} for group in cases]}
 
 
 def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
