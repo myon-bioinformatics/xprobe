@@ -446,3 +446,61 @@ def test_scoped_relocation_probes_behavior_and_stale_dynamic_name(tmp_path):
         relocation_probe(tmp_path, layout, observe=observe,
                          python_rename_scopes={"tool.py": "f"})
 
+
+@pytest.mark.parametrize("case, paths, contents, removed", [
+    ("root-only", 0, 0, 0),
+    ("path-only", 1, 0, 0),
+    ("name-only", 0, 1, 0),
+    ("combined", 1, 1, 0),
+    ("delete-file", 0, 0, 1),
+    ("delete-definition", 0, 1, 0),
+])
+def test_mutation_receipt_counts_prepared_snapshot(tmp_path, case, paths, contents, removed):
+    original = b"def old(): return 42\n"
+    (tmp_path / "tool.py").write_bytes(original)
+    (tmp_path / "extra.txt").write_bytes(b"extra")
+    layout = {"tool.py": "tool.py", "extra.txt": "extra.txt"}
+    options = {}
+    if case in ("path-only", "combined"):
+        layout["tool.py"] = "moved/tool.py"
+    if case in ("name-only", "combined"):
+        options["python_renames"] = {"tool.py": {"old": "new_name"}}
+    if case == "delete-file":
+        options["delete_files"] = ["extra.txt"]
+    if case == "delete-definition":
+        options["python_deletions"] = {"tool.py": ["old"]}
+    calls = []
+
+    def observe(workspace, placements):
+        calls.append((workspace, placements["tool.py"].read_bytes(), len(placements)))
+        return b"same"
+
+    report = relocation_probe(tmp_path, layout, observe=observe, **options)
+    assert report["status"] == "pass"
+    assert report["candidate_attempted"] is True
+    assert report["mutation_plan"] == {
+        "workspace_root_changed": True, "relative_paths_changed": paths,
+        "contents_changed": contents, "files_removed": removed,
+    }
+    assert len(calls) == 2 and calls[0][0] != calls[1][0]
+    assert (calls[0][1] != calls[1][1]) == bool(contents)
+    assert calls[0][2] - calls[1][2] == removed
+    assert not any(root.exists() for root, _, _ in calls)
+    assert (tmp_path / "tool.py").read_bytes() == original
+    assert (tmp_path / "extra.txt").read_bytes() == b"extra"
+
+
+def test_mutation_receipt_does_not_claim_candidate_after_baseline_failure(tmp_path):
+    source(tmp_path)
+    calls = []
+
+    def observe(root, placements):
+        calls.append(root)
+        raise RuntimeError("baseline failed")
+
+    report = relocation_probe(tmp_path, {"scripts/tool.py": "moved.py"}, observe=observe)
+    assert report["status"] == "baseline_failed"
+    assert report["mutation_plan"]["relative_paths_changed"] == 1
+    assert report["candidate_attempted"] is False
+    assert report["relocated_sha256"] is None
+    assert len(calls) == 1 and not calls[0].exists()
