@@ -182,13 +182,10 @@ Use the same bounded scanner with `fingerprint_mode="renamed"` or:
 python -S xprobe.py --duplicate-symbols --duplicate-fingerprint renamed --root ../consumer --root ../provider --exclude-dir vendor --exclude-dir tests --exclude-dir docs --max-matches 10000
 ```
 
-This explicit mode ignores definition docstrings and normalizes definition
-names, arguments and assigned identifiers consistently before hashing.
-External names not declared in the definition, attribute names, keyword
-labels, literal values, operators and AST node kinds remain in the fingerprint.
-Names are normalized without resolving lexical scope, imports, global/nonlocal
-declarations or dynamic members. Both modes report the fingerprint mode and
-interpreter version. Renamed matches are candidates for ownership review,
+This mode uses the [scope-aware normalization described below](#scope-aware-renamed-fingerprints).
+Both modes report the fingerprint mode and interpreter version. Literal values,
+operators, keyword labels, attributes and external references remain in the
+fingerprint; unsupported binding structures are explicitly exact-only. Renamed matches are candidates for ownership review,
 not proof of equivalent behavior, a required dependency, or permission to
 delete. Different algorithms with the same outputs can remain undetected.
 Confirm the responsible provider and real consumer behavior before adding
