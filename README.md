@@ -118,6 +118,26 @@ no explicit references were found in the selected scope; 1 means findings;
 and names are supported. Limits are per root. A clean static scan is not proof
 of a valid import graph or full migration.
 
+## Find repeated calls and provider references
+
+Definition fingerprints can miss differently structured callers of the same
+provider. To inventory selected call spellings and argument string constants:
+
+```sh
+python -S xprobe.py --root . --call-reference run_path --call-reference runpy.run_path --argument-pattern '*.py' --exclude-dir vendor --brief
+```
+
+The `python_call_references(source, names=..., argument_patterns=...)` and
+`discover_call_references(root, ...)` APIs report lexical callable names,
+file/line/column and only matching string constants in argument expressions.
+Omit the argument filter to inventory all selected calls. The caller supplies
+spellings (including aliases); code is not executed, and computed paths,
+binding, reachability and semantic equivalence are not inferred. Repeated
+literals are review candidates, not proof that code is safe to delete.
+Column is the AST's one-based UTF-8 byte offset. Existing bounded discovery
+and exit codes (0 clean, 1 findings, 2 incomplete) are reused. After migration,
+use the existing mutation probe to test that a reintroduced call is rejected.
+
 ## Seeded reference mutation probes
 
 `probe_reference_mutations` tests the strength of a caller-supplied acceptance

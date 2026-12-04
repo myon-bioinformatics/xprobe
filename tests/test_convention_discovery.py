@@ -547,3 +547,82 @@ def test_renamed_fingerprint_cli_reports_mode_and_candidates(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["complete"] and report["fingerprint_mode"] == "renamed"
     assert len(report["groups"]) == 1
+
+
+
+def test_call_inventory_finds_shared_literal_despite_different_loader_bodies(tmp_path):
+    a, b = tmp_path / "launcher.py", tmp_path / "checker.py"
+    a.write_text(
+        'from runpy import run_path\n'
+        'def launcher():\n'
+        '    return run_path(str(Path(__file__).parent / "vendor" / "provider.py"))\n',
+        encoding="utf-8",
+    )
+    b.write_text(
+        'import runpy\n'
+        'shared = runpy.run_path(\n'
+        '    str(ROOT / "vendor" / "provider.py"))\n'
+        '# run_path("comment.py")\n'
+        'text = \'run_path("string.py")\'\n'
+        'other.run_path("unselected.py")\n'
+        'runpy.run_path(computed_name)\n',
+        encoding="utf-8",
+    )
+    for mode in ("exact", "renamed"):
+        assert xprobe.duplicate_python_symbols([tmp_path], fingerprint_mode=mode)["groups"] == []
+    report = xprobe.discover_call_references(
+        tmp_path, names=("run_path", "runpy.run_path"), argument_patterns=("*.py",),
+    )
+    assert report["scanned"] == 2 and not report["errors"] and not report["truncated"]
+    assert [(r["path"], r["line"], r["name"], r["matched_literals"])
+            for r in report["references"]] == [
+        ("checker.py", 2, "runpy.run_path", ["provider.py"]),
+        ("launcher.py", 3, "run_path", ["provider.py"]),
+    ]
+    assert len(xprobe.discover_call_references(
+        tmp_path, names=("run_path", "runpy.run_path"),
+    )["references"]) == 3
+    assert xprobe.python_call_references(
+        'invoke(path="p.py", secret="private-value")', names="invoke",
+        argument_patterns=("*.py",),
+    ) == [{"name": "invoke", "kind": "call", "line": 1, "column": 1,
+           "matched_literals": ["p.py"]}]
+
+
+def test_call_reference_guard_rejects_reintroduced_loader_mutants():
+    source = (
+        'provider = approved_loader(str(ROOT / "vendor" / "provider.py"))\n'
+        'other = approved_loader(str(Path(__file__).parent / "provider.py"))\n'
+    )
+    def check(text):
+        return not xprobe.python_call_references(
+            text, names=("run_path", "runpy.run_path"), argument_patterns=("*.py",),
+        )
+    report = xprobe.probe_reference_mutations(
+        source, replacements=[("approved_loader", "run_path"),
+                              ("approved_loader", "runpy.run_path")],
+        check=check, seed=42, count=32,
+    )
+    assert report["passed"] and report["all_candidates_selected"]
+
+
+def test_call_reference_cli_reuses_bounded_discovery(tmp_path, capsys):
+    a = tmp_path / "source.py"
+    a.write_text('run_path("first.py")\nrun_path("second.py")\n', encoding="utf-8")
+    args = ["--root", str(tmp_path), "--call-reference", "run_path", "--argument-pattern", "*.py"]
+    assert xprobe.main(args) == 1
+    assert len(json.loads(capsys.readouterr().out)["references"]) == 2
+    assert xprobe.main(args + ["--brief"]) == 1
+    assert "source.py:1: call run_path" in capsys.readouterr().out
+    assert xprobe.main(args + ["--max-matches", "1"]) == 2
+    assert json.loads(capsys.readouterr().out)["truncated"]
+    a.write_text('approved_loader("first.py")\n', encoding="utf-8")
+    assert xprobe.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["references"] == []
+    a.write_text("def broken(\n", encoding="utf-8")
+    assert xprobe.main(args) == 2
+    assert json.loads(capsys.readouterr().out)["errors"][0]["reason"] == "SyntaxError"
+    with pytest.raises(ValueError):
+        xprobe.discover_call_references(tmp_path, names=())
+    with pytest.raises(TypeError):
+        xprobe.discover_call_references(tmp_path, names="run_path", argument_patterns="*.py")

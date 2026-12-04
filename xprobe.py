@@ -21,6 +21,7 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "python_symbols", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
            "openxml_relationship_target", "openxml_relationships",
            "python_import_references", "discover_import_references", "duplicate_python_symbols",
+           "python_call_references", "discover_call_references",
            "probe_reference_mutations", "relocation_probe", "rename_python_names"]
 
 
@@ -1064,6 +1065,49 @@ def _import_names(names):
     return tuple(dict.fromkeys(names))
 
 
+def _python_dotted_name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _python_dotted_name(node.value)
+        return base + "." + node.attr if base else ""
+    return ""
+
+
+def python_call_references(source, *, names, argument_patterns=()):
+    """Find explicitly named Python calls and selected argument string constants.
+
+    Names are exact lexical dotted spellings, not resolved bindings. Optional
+    globs select constants inside argument expressions, including nested path
+    construction. Report only matching constants, not entire expressions.
+    A match is a review candidate, not proof of a resolved path or duplicate
+    behavior. Computed callables and import aliases are not inferred.
+    """
+    names = _import_names(names)
+    patterns = _globs(argument_patterns)
+    if not isinstance(source, (str, bytes)):
+        raise TypeError("source must be str or bytes")
+    rows = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _python_dotted_name(node.func)
+        if name not in names:
+            continue
+        literals = sorted({
+            part.value
+            for arg in (*node.args, *(kw.value for kw in node.keywords))
+            for part in ast.walk(arg)
+            if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            and any(fnmatch.fnmatchcase(part.value, pattern) for pattern in patterns)
+        })
+        if patterns and not literals:
+            continue
+        rows.append({"name": name, "kind": "call", "line": node.lineno,
+                     "column": node.col_offset + 1, "matched_literals": literals})
+    return sorted(rows, key=lambda row: (row["line"], row["column"], row["name"]))
+
+
 def python_import_references(source, *, names, python_code_calls=()):
     """Locate explicit references to caller-selected absolute Python import names.
 
@@ -1093,14 +1137,6 @@ def python_import_references(source, *, names, python_code_calls=()):
         if matches(name):
             rows.append({"name": name, "kind": kind, "line": node.lineno})
 
-    def dotted(node):
-        if isinstance(node, ast.Name):
-            return node.id
-        if isinstance(node, ast.Attribute):
-            base = dotted(node.value)
-            return base + "." + node.attr if base else ""
-        return ""
-
     def literal(node):
         return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
@@ -1115,7 +1151,7 @@ def python_import_references(source, *, names, python_code_calls=()):
                 for alias in node.names:
                     add(node, node.module + "." + alias.name, "from_member")
         elif isinstance(node, ast.Call):
-            func = dotted(node.func)
+            func = _python_dotted_name(node.func)
             if func in python_code_calls and node.args and literal(node.args[0]) == "-c":
                 code = literal(node.args[1]) if len(node.args) > 1 else None
                 if code is None:
@@ -1136,7 +1172,7 @@ def python_import_references(source, *, names, python_code_calls=()):
             elif func == "sys.modules.setdefault" and node.args:
                 add(node, literal(node.args[0]), "module_registry")
         elif (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
-              and dotted(node.value) == "sys.modules"):
+              and _python_dotted_name(node.value) == "sys.modules"):
             add(node, literal(node.slice), "module_registry")
     return sorted(rows, key=lambda row: (row["line"], row["name"], row["kind"]))
 
@@ -1471,6 +1507,21 @@ def discover_import_references(root=".", *, names, python_code_calls=(), include
                                  max_bytes=max_bytes, max_rows=max_references, key="references",
                                  reader=lambda source: python_import_references(source, names=names,
                                                                                python_code_calls=python_code_calls))
+
+
+def discover_call_references(root=".", *, names, argument_patterns=(), include=("*.py",),
+                             exclude_dirs=_DEFAULT_EXCLUDE, include_hidden=False,
+                             max_files=5000, max_bytes=1_000_000, max_references=1000):
+    """Reuse bounded Python source discovery for selected call sites."""
+    names = _import_names(names)
+    argument_patterns = _globs(argument_patterns)
+    _limit(max_bytes, "max_bytes")
+    _limit(max_references, "max_references")
+    return _discover_python_rows(root, include=include, exclude_dirs=exclude_dirs,
+                                 include_hidden=include_hidden, max_files=max_files,
+                                 max_bytes=max_bytes, max_rows=max_references, key="references",
+                                 reader=lambda source: python_call_references(
+                                     source, names=names, argument_patterns=argument_patterns))
 
 
 def _discover_python_rows(root, *, include, exclude_dirs, include_hidden, max_files,
@@ -3419,6 +3470,10 @@ def main(argv=None):
                         help="--duplicate-symbols: retain exact names or normalize declared identifiers")
     modes.add_argument("--retired-import", action="append", metavar="NAME",
                        help="Find explicit references to an old dotted import name; repeat for OR (0 clean, 1 findings, 2 incomplete)")
+    modes.add_argument("--call-reference", action="append", metavar="NAME",
+                       help="Find exact Python call spellings; repeat for OR (0 clean, 1 findings, 2 incomplete)")
+    parser.add_argument("--argument-pattern", action="append", metavar="GLOB",
+                        help="--call-reference: select argument string constants; repeat for OR")
     parser.add_argument("--python-code-call", action="append", metavar="NAME",
                         help="--retired-import: inspect literal Python -c source passed to this exact callable; repeat")
     parser.add_argument("--symbol-pattern", action="append", metavar="GLOB",
@@ -3514,6 +3569,8 @@ def main(argv=None):
         parser.error("--repository, --commit-sha, --report-id and --output require --junit")
     if args.python_code_call and not args.retired_import:
         parser.error("--python-code-call requires --retired-import")
+    if args.argument_pattern and not args.call_reference:
+        parser.error("--argument-pattern requires --call-reference")
     roots = args.root or ["."]
     try:
         if args.duplicate_symbols:
@@ -3540,9 +3597,13 @@ def main(argv=None):
             else:
                 print(json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2))
             return 2 if not report["complete"] else (1 if report["groups"] else 0)
-        if args.retired_import:
-            reports = [discover_import_references(
-                root, names=args.retired_import, python_code_calls=args.python_code_call or (),
+        if args.retired_import or args.call_reference:
+            scan = discover_import_references if args.retired_import else discover_call_references
+            options = ({"names": args.retired_import, "python_code_calls": args.python_code_call or ()}
+                       if args.retired_import else
+                       {"names": args.call_reference, "argument_patterns": args.argument_pattern or ()})
+            reports = [scan(
+                root, **options,
                 include=args.include if args.include is not None else ("*.py",),
                 exclude_dirs=_DEFAULT_EXCLUDE + tuple(args.exclude_dir or ()),
                 include_hidden=args.include_hidden, max_files=args.max_files,
@@ -3551,7 +3612,9 @@ def main(argv=None):
                 for report in reports:
                     prefix = report["path"] + "/" if len(reports) > 1 else ""
                     for row in report["references"]:
-                        print(f"{prefix}{row['path']}:{row['line']}: {row['kind']} {row['name']}")
+                        suffix = (" " + json.dumps(row["matched_literals"], ensure_ascii=True)
+                                  if row.get("matched_literals") else "")
+                        print(f"{prefix}{row['path']}:{row['line']}: {row['kind']} {row['name']}{suffix}")
                     for key in ("errors", "skipped"):
                         for row in report[key]:
                             print(f"{key}: {prefix}{row['path']} ({row['reason']})", file=sys.stderr)
