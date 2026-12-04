@@ -774,3 +774,41 @@ checks in the observer or separate trials; a fixed-path test failure can
 be a stale test contract rather than a runtime dependency. This remains
 an explicit experiment on trusted inputs, not a sandbox or automatic
 source deletion authorization.
+
+#### Compiler scope inventory and conservative local-name mutation
+
+`python_scope_bindings(source)` exposes the running Python compiler's symbol
+table: each scope, parent and symbol classification (local, global, nonlocal,
+free, parameter, imported, assigned, referenced, etc.). IDs are child-index
+paths for the supplied source/interpreter, not persistent identities or
+cross-module resolution. The inventory does not import or execute source.
+
+For an ordinary assigned local in a unique top-level function, use:
+
+```python
+rename_python_names(source_bytes, {"value": "probe_local"}, scope="calculate")
+```
+
+The same existing staging engine supports:
+
+```python
+relocation_probe(
+    checkout, {"tool.py": "probe_entry.py"}, observe=run_acceptance,
+    python_renames={"tool.py": {"value": "probe_local"}},
+    python_rename_scopes={"tool.py": "calculate"},
+)
+```
+
+Only the selected function body's AST Name sites are rewritten. The standard
+library symbol table verifies the binding; the existing token editor preserves
+encoding, line endings, unrelated functions, attributes, and literal strings.
+Known unsupported cases fail closed: parameters, imports, global/nonlocal
+bindings, nested/generic scopes (including comprehensions and lambdas), special
+exception/pattern binders for the selected names, and selected names in local
+annotations. Target collisions anywhere in the file are rejected conservatively.
+Every selected AST site must match a token; unsupported tokenizer behavior is
+not silently accepted. Reflection (e.g. locals()["value"]) can still fail in
+the candidate by design. Use an observer to validate behavior. This limited
+step does not yet resolve individual closure references, methods, imports or
+scope-normalized duplicate fingerprints. NagoyAction manifest integration is
+a follow-up after the provider revision is accepted.

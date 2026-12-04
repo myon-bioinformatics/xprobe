@@ -340,3 +340,109 @@ def test_deletion_baseline_failure_is_inconclusive(tmp_path):
     assert result["deleted_files"] == ["legacy.py"]
     assert len(calls) == 1 and not calls[0].exists()
     assert "private detail" not in str(result)
+
+
+def test_scope_inventory_classifies_shadowed_and_closed_over_bindings():
+    from xprobe import python_scope_bindings
+
+    data = b"""value = 5
+def outer(parameter):
+    value = parameter
+    def inner():
+        nonlocal value
+        global external
+        value += 1
+        return value + external
+    return inner
+def other():
+    value = 9
+    return value
+"""
+    rows = python_scope_bindings(data)
+    assert rows == python_scope_bindings(data)
+    by_name = {row["name"]: row for row in rows}
+    def flags(row, name):
+        return set(next(symbol["flags"] for symbol in row["symbols"]
+                        if symbol["name"] == name))
+    assert {"local", "assigned"} <= flags(by_name["outer"], "value")
+    assert {"parameter", "local"} <= flags(by_name["outer"], "parameter")
+    assert {"nonlocal", "free"} <= flags(by_name["inner"], "value")
+    assert {"global", "declared_global"} <= flags(by_name["inner"], "external")
+    assert {"local", "assigned"} <= flags(by_name["other"], "value")
+    assert by_name["inner"]["parent"] == by_name["outer"]["id"]
+    assert len({row["id"] for row in rows}) == len(rows)
+    with pytest.raises(ValueError, match="bounds"):
+        python_scope_bindings(data, max_scopes=1)
+    with pytest.raises(ValueError, match="bounds"):
+        python_scope_bindings(data, max_symbols=1)
+    with pytest.raises(ValueError, match="max_bytes"):
+        python_scope_bindings(data, max_bytes=1)
+
+
+def test_scoped_rename_leaves_other_bindings_attributes_and_literals():
+    from xprobe import rename_python_names
+
+    data = ("# coding: latin-1\r\nold = 100\r\n"
+            "def first(box, default=old):\r\n"
+            "    old = 1\r\n"
+            "    café = old; return café + old + box.old, 'old'\r\n"
+            "def second():\r\n    old = 2\r\n    return old\r\n").encode("latin-1")
+    expected = data.replace(b"    old = 1", b"    probe_local = 1").replace(
+        b"caf\xe9 = old; return caf\xe9 + old + box.old",
+        b"caf\xe9 = probe_local; return caf\xe9 + probe_local + box.old")
+    assert rename_python_names(data, {"old": "probe_local"}, scope="first") == expected
+
+
+@pytest.mark.parametrize("data, scope", [
+    (b"def f(old): return old\n", "f"),
+    (b"old = 1\ndef f():\n global old\n old += 1\n", "f"),
+    (b"def f():\n import os as old\n return old\n", "f"),
+    (b"def f():\n old = 1\n def g(): return old\n return g()\n", "f"),
+    (b"def f():\n old = 1\n return [old for old in range(3)]\n", "f"),
+    (b"def f():\n try: pass\n except Exception as old: pass\n", "f"),
+    (b"def f(obj):\n match obj:\n  case {'x': old}: return old\n", "f"),
+    (b"def f():\n old = 1\n x: old = 2\n return old\n", "f"),
+    (b"def f():\n old = 1\n return old\n def g(): pass\n", "f"),
+    (b"def f():\n old = 1\n return old\ndef f(): pass\n", "f"),
+    (b"def f():\n old = 1\n return old\n", "missing"),
+    (b"def f():\n old = 1\n new = 2\n return old + new\n", "f"),
+])
+def test_scoped_rename_rejects_unresolved_or_unsupported_bindings(data, scope):
+    from xprobe import rename_python_names
+
+    with pytest.raises(ValueError):
+        rename_python_names(data, {"old": "new"}, scope=scope)
+
+
+def test_scoped_relocation_probes_behavior_and_stale_dynamic_name(tmp_path):
+    import sys
+    from scripts.xprobe_support import load_vendored
+
+    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    path = tmp_path / "tool.py"
+    source = b"def f():\n old = 42\n return old\ndef g():\n old = 7\n return old\nprint(f(), g())\n"
+    path.write_bytes(source)
+
+    def observe(workspace, placements):
+        return cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["tool.py"]))),
+            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096,
+        ).stdout
+
+    options = {"python_renames": {"tool.py": {"old": "probe_local"}},
+               "python_rename_scopes": {"tool.py": "f"}}
+    layout = {"tool.py": "moved.py"}
+    report = relocation_probe(tmp_path, layout, observe=observe, **options)
+    assert report["status"] == "pass"
+    assert report["rename_scopes"] == {"tool.py": "f"}
+    assert path.read_bytes() == source
+    hidden = source.replace(b" return old\ndef g", b" return locals()['old']\ndef g")
+    path.write_bytes(hidden)
+    report = relocation_probe(tmp_path, layout, observe=observe, **options)
+    assert report["status"] == "relocated_failed"
+    assert report["error_type"] == "CalledProcessError"
+    assert path.read_bytes() == hidden
+    with pytest.raises(ValueError, match="python_rename_scopes"):
+        relocation_probe(tmp_path, layout, observe=observe,
+                         python_rename_scopes={"tool.py": "f"})
+
