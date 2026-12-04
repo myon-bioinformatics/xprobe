@@ -1,4 +1,4 @@
-"""load_toml / load_yaml: tomllib or Node (smol-toml / js-yaml), mirrored against tomllib and PyYAML.
+"""load_toml / load_yaml: stdlib TOML and Node js-yaml, checked against explicit values and PyYAML.
 
 Also covers parity of the vendored njs_launch path with the legacy subprocess loader, and the
 stdlib fallback launcher that a copied xprobe.py uses when vendor/njs_launch.py is absent.
@@ -55,22 +55,16 @@ def _node_path(monkeypatch):
     monkeypatch.setenv("NODE_PATH", str(JS))
 
 
-@pytest.mark.usefixtures("_node_path")
-@node_ready
-def test_toml_via_node_matches_tomllib_shape():
-    value = xprobe.load_toml(TOML, node=NODE)
+def test_toml_types_without_node(monkeypatch):
+    monkeypatch.setattr(xprobe, "_node_load", lambda *a, **k: pytest.fail("TOML must not spawn Node"))
+    value = xprobe.load_toml(TOML)
     assert value["owner"]["dob"] == datetime.datetime(1979, 5, 27, 15, 32, tzinfo=datetime.timezone.utc)
     assert value["owner"]["local"] == datetime.datetime(1979, 5, 27, 7, 32)
     assert value["owner"]["day"] == datetime.date(1979, 5, 27)
     assert value["owner"]["t"] == datetime.time(7, 32)
     assert value["owner"]["arr"] == [1, 2.5, True, "s"] and value["items"] == [{"name": "a"}]
-    if sys.version_info >= (3, 11):
-        import tomllib
-        assert value == tomllib.loads(TOML) == xprobe.load_toml(TOML)
 
 
-@pytest.mark.usefixtures("_node_path")
-@node_ready
 @pytest.mark.parametrize("literal", [
     "0", "1", "-1", "9007199254740990", "9007199254740991",
     "9007199254740992", "9007199254740993", "-9007199254740991",
@@ -87,18 +81,12 @@ def test_toml_integer_boundaries_and_nesting(literal):
     expected = {"scalar": integer,
                 "nested": {"value": integer, "items": [integer, {"value": integer}]},
                 "rows": [{"value": integer}]}
-    value = xprobe.load_toml(text, node=NODE)
+    value = xprobe.load_toml(text)
     assert value == expected
     assert type(value["scalar"]) is int
     assert type(value["nested"]["items"][1]["value"]) is int
-    assert xprobe.load_toml(text) == expected  # includes automatic Node fallback on 3.9/3.10
-    if sys.version_info >= (3, 11):
-        import tomllib
-        assert value == tomllib.loads(text)
 
 
-@pytest.mark.usefixtures("_node_path")
-@node_ready
 @pytest.mark.parametrize("marker", ["toml-int", "toml-datetime", "toml-table"])
 def test_toml_marker_like_keys_remain_tables(marker):
     text = (f'"\\u0000{marker}" = "9007199254740993"\n'
@@ -107,11 +95,8 @@ def test_toml_marker_like_keys_remain_tables(marker):
     expected = {"\0" + marker: "9007199254740993",
                 "nested": [{"\0toml-int": "text", "value": 9223372036854775807}],
                 "when": datetime.datetime(1979, 5, 27, 7, 32, tzinfo=datetime.timezone.utc)}
-    value = xprobe.load_toml(text, node=NODE)
+    value = xprobe.load_toml(text)
     assert value == expected
-    if sys.version_info >= (3, 11):
-        import tomllib
-        assert value == tomllib.loads(text)
 
 
 @pytest.mark.usefixtures("_node_path")
@@ -145,8 +130,6 @@ def test_yaml_core_types_by_yaml_1_2():
 def test_parse_errors_are_value_errors():
     with pytest.raises(ValueError, match="invalid YAML"):
         xprobe.load_yaml("a: [")
-    with pytest.raises(ValueError, match="invalid TOML"):
-        xprobe.load_toml("a = ", node=NODE)
 
 
 @pytest.mark.usefixtures("_node_path")
@@ -165,12 +148,13 @@ def test_backend_errors_name_the_missing_piece(tmp_path, monkeypatch):
         xprobe.load_yaml("a: 1")
 
 
-@pytest.mark.usefixtures("_node_path")
 def test_tomllib_errors_are_value_errors():
-    if sys.version_info < (3, 11):
-        pytest.skip("tomllib is 3.11+")
     with pytest.raises(ValueError, match="invalid TOML"):
         xprobe.load_toml("a = ")
+    with pytest.raises(TypeError):
+        xprobe.load_toml("a = 1", node="node")
+    with pytest.raises(TypeError):
+        xprobe.load_toml("a = 1", timeout=5)
 
 
 @pytest.mark.usefixtures("_node_path")
@@ -435,7 +419,7 @@ def _legacy_node_load(kind: str, text: str, node: str | None, timeout: float):
     if not isinstance(text, str):
         raise TypeError("text must be a string")
     executable = node or shutil.which("node")
-    package = "smol-toml" if kind == "toml" else "js-yaml"
+    package = "js-yaml"
     if executable is None:
         raise RuntimeError(f"needs Node with {package} (npm i --no-save {package}); node not found")
     done = subprocess.run(
@@ -570,7 +554,7 @@ def test_timeout_cmd_includes_resolved_node(tmp_path, monkeypatch):
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
 def test_timeout_matches_legacy(monkeypatch, tmp_path):
     script = _write_fake_node(tmp_path, version="v26.0.0", on_eval="pass")
-    cmd = [str(script), "-e", xprobe._NODE_LOADER, "toml"]
+    cmd = [str(script), "-e", xprobe._NODE_LOADER, "yaml-failsafe"]
     timeout = 11
     njs_launch = xprobe._njs_launch_module()
 
@@ -588,7 +572,7 @@ def test_timeout_matches_legacy(monkeypatch, tmp_path):
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
 
     def new():
-        return xprobe._node_load("toml", "a = 1\n", str(script), timeout)
+        return xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), timeout)
 
     _assert_same_outcome(old, new)
 
@@ -599,14 +583,14 @@ def test_stdin_closed_nonzero_surfaces_legacy_value_error(tmp_path, monkeypatch)
     monkeypatch.setenv("NODE_PATH", str(JS))
 
     def old():
-        return _legacy_node_load("toml", _STDIN_CLOSED_PAYLOAD, str(script), 30)
+        return _legacy_node_load("yaml-failsafe", _STDIN_CLOSED_PAYLOAD, str(script), 30)
 
     def new():
-        return xprobe._node_load("toml", _STDIN_CLOSED_PAYLOAD, str(script), 30)
+        return xprobe._node_load("yaml-failsafe", _STDIN_CLOSED_PAYLOAD, str(script), 30)
 
-    with pytest.raises(ValueError, match="invalid TOML: boom"):
+    with pytest.raises(ValueError, match="invalid YAML: boom"):
         old()
-    with pytest.raises(ValueError, match="invalid TOML: boom"):
+    with pytest.raises(ValueError, match="invalid YAML: boom"):
         new()
 
 
@@ -708,7 +692,7 @@ def test_unmapped_launch_error_propagates(tmp_path, monkeypatch):
 
     monkeypatch.setattr(njs_launch, "run", launch_weird)
     with pytest.raises(njs_launch.LaunchError, match="unexpected child failure"):
-        xprobe._node_load("toml", "a = 1\n", str(script), 30)
+        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), 30)
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
@@ -751,7 +735,7 @@ def test_mutation_timeout_mapping_required(tmp_path, monkeypatch):
 
     monkeypatch.setattr(njs_launch, "run", launch_timeout)
     with pytest.raises(subprocess.TimeoutExpired):
-        xprobe._node_load("toml", "a = 1\n", str(script), 9)
+        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), 9)
 
     real_map = xprobe._map_njs_launch_error
 
@@ -762,7 +746,7 @@ def test_mutation_timeout_mapping_required(tmp_path, monkeypatch):
 
     monkeypatch.setattr(xprobe, "_map_njs_launch_error", map_without_timeout)
     with pytest.raises(njs_launch.LaunchError, match="timed out"):
-        xprobe._node_load("toml", "a = 1\n", str(script), 9)
+        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), 9)
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
@@ -919,8 +903,6 @@ def test_checkout_prefers_sibling_launcher(monkeypatch):
 
 
 def test_tomllib_load_ignores_missing_sibling(monkeypatch):
-    if sys.version_info < (3, 11):
-        pytest.skip("tomllib is 3.11+")
     _force_fallback(monkeypatch)
     monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
     assert xprobe.load_toml('title = "x"\n') == {"title": "x"}

@@ -1,8 +1,9 @@
 # Integer popcount for exact factor selection
 
 The opt-in greedy selector now counts marginal pair coverage with `int.bit_count`
-on Python 3.10+ rather than allocating a binary string for every candidate at every
-selection step. Python 3.9 retains the original `bin(...).count('1')` fallback.
+rather than allocating a binary string for every candidate at every selection step.
+The Python 3.9 runtime fallback is retired; the historical comparison remains reproducible
+through the benchmark hook.
 No feature, pair, candidate, or coverage bit is removed. The public output schema,
 ID tie ordering and fill-to-budget behavior remain unchanged. No dependencies added.
 
@@ -13,7 +14,7 @@ python -S scripts/benchmark_factor_popcount.py
 
 Tests compare complete selected records with an independent set-based greedy oracle
 on fixed-seed inputs (0/1/8/64/256 pairs, 40 candidates, five budgets), the real
-built-in corpus, empty candidates, equal-gain ties and the compatibility fallback.
+built-in corpus, empty candidates, and equal-gain ties.
 
 ## Measurement
 

@@ -1,1 +1,7 @@
-{"private": true, "description": "JS readers behind xprobe.load_yaml/load_toml (tests and CI only)", "devDependencies": {"js-yaml": "5.5.0", "smol-toml": "1.9.1"}}
+{
+  "private": true,
+  "description": "JS reader behind xprobe.load_yaml (tests and CI only)",
+  "devDependencies": {
+    "js-yaml": "5.5.0"
+  }
+}

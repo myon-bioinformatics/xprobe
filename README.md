@@ -388,19 +388,17 @@ coordinates; all runtime code remains in the vendorable `xprobe.py`.
 
 ## Loading TOML and YAML without pip (0.4)
 
-`load_toml(text)` uses `tomllib` on Python 3.11+ and otherwise Node with
-`smol-toml`; dates and times come back as `datetime` objects either way.
-Signed 64-bit integers stay exact on both backends: the Node reader uses BigInt
-as needed and transfers it with an explicit type tag and decimal string for
-restoration to Python `int`, including inside arrays and tables.
+`load_toml(text)` uses Python's standard-library `tomllib` only.
+Dates, times and integers retain their native Python types, including nested
+signed 64-bit integers. No Node process or JavaScript parser is needed.
 `load_yaml(text)` uses Node with `js-yaml`: `schema="failsafe"` (default) returns
 only strings, lists and dicts like PyYAML's `BaseLoader` (so `on:` stays `"on"`),
-`schema="core"` types scalars by YAML 1.2 (`yes` stays a string). The packages
-resolve through `NODE_PATH` or the current directory (`npm i --no-save js-yaml smol-toml`);
+`schema="core"` types scalars by YAML 1.2 (`yes` stays a string). The YAML package
+resolves through `NODE_PATH` or the current directory (`npm i --no-save js-yaml`);
 without them a `RuntimeError` says what is missing. Text goes through stdin to a fixed
 script; nothing in the input is evaluated.
 
-`xprobe.py` remains one file. YAML, and TOML on Python 3.10 and older, need Node 26+.
+`xprobe.py` remains one file. Only YAML loading needs Node 26+.
 When `vendor/njs_launch.py` is already beside the script, that sibling launcher is used;
 a copy of `xprobe.py` alone uses an inlined stdlib launcher and does not need the helper.
 Search and the other commands do not spawn Node. `python xprobe.py --load` exits 2 and
@@ -589,14 +587,13 @@ python -S -m unittest discover -s tests -p test_xprobe.py -v
 
 `pyproject.toml` is the canonical Python floor and development dependency
 definition; legacy requirements files remain for downstream callers. The shared
-vendored launcher and older-runtime compatibility paths are retained unchanged,
-but do not extend the supported Python range. Portability analysis can still
+vendored launcher supports the optional YAML path. Portability analysis can still
 target Python 3.10 or other versions independently of the interpreter running
 xprobe. CI pins checkout v7.0.1,
 setup-node v7.2.0, setup-uv v10.4.1, and upload-artifact v7
 by full commit SHA (or major tag for upload-artifact), and uses the latest uv.
 Python for CI comes from setup-uv (`actions/setup-python` is not used).
-``load_toml`` / ``load_yaml`` Node fallbacks require Node 26+. The canonical
+``load_yaml`` requires Node 26+. The canonical
 ``xprobe.py`` spawns that Node with the standard library and does not require
 ``vendor/njs_launch.py`` when the file is copied alone. Setup actions using
 Node 24 require runner 2.327.1 or newer (GitHub-hosted runners are used).

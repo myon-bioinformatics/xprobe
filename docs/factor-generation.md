@@ -145,7 +145,7 @@ All required v1 fields and both existing exclusion reasons remain unchanged.
 Greedy ranking does not prune candidates before the budget: omitted eligible
 cases are still `exclusions.limit`, and approximation exclusions are separately
 recorded as zero. No rank setting is invented; low-rank approximation remains
-unimplemented. Python 3.9 compatibility uses `bin(mask).count('1')` for popcount.
+unimplemented. Popcount uses `int.bit_count()`.
 The CLI continues to use the existing seeded default.
 
 See [the reproducible comparison](experiments/factor-selection.md) for measured

@@ -1292,8 +1292,8 @@ def case_factor_matrix():
             'rows': rows, 'uncovered_pairs': uncovered}
 
 
-# Python 3.9 retains the original exact fallback; 3.10+ avoids binary strings.
-_factor_popcount = getattr(int, 'bit_count', lambda value: bin(value).count('1'))
+# Instrumentation point for the exact greedy-selection benchmark.
+_factor_popcount = int.bit_count
 
 
 def _greedy_factor_cases(candidates, pairs, count):
@@ -1577,9 +1577,8 @@ def cases_from_junit(text, *, max_cases=1000, max_bytes=1_000_000,
 
 
 # --- structured config loading (TOML / YAML) -------------------------------
-# tomllib when the interpreter has it (3.11+); otherwise, and always for YAML,
-# Node 26+ with smol-toml / js-yaml resolved through NODE_PATH or the current
-# directory. A sibling ``vendor/njs_launch.py`` is used when that file is
+# TOML uses the standard library; YAML uses Node 26+ with js-yaml resolved
+# through NODE_PATH or the current directory. A sibling ``vendor/njs_launch.py`` is used when that file is
 # present; a copied ``xprobe.py`` falls back to the stdlib launcher below.
 # Text goes through stdin; the script is fixed; no input is evaluated.
 _NODE_LOADER = r"""
@@ -1588,58 +1587,16 @@ let text = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => (text += c)).on('end', () => {
   try {
-    let value;
-    if (kind === 'toml') {
-      const toml = require('smol-toml');
-      value = toml.parse(text, {integersAsBigInt: 'asNeeded'});
-    } else {
-      const yaml = require('js-yaml');
-      const schema = kind === 'yaml-core' ? yaml.CORE_SCHEMA : yaml.FAILSAFE_SCHEMA;
-      value = yaml.load(text, {schema});
-    }
-    const tag = (v) => {
-      if (typeof v === 'bigint') return {'\u0000toml-int': v.toString()};
-      if (v && typeof v.toISOString === 'function') {
-        return {'\u0000toml-datetime': v.toISOString(), date: !!v.isDate && v.isDate(),
-          time: !!v.isTime && v.isTime(), local: !!v.isLocal && v.isLocal()};
-      }
-      if (Array.isArray(v)) return v.map(tag);
-      if (v && typeof v === 'object') {
-        const entries = Object.entries(v).map(([k, x]) => [k, tag(x)]);
-        // Quoted TOML keys can contain NUL: escape tables that resemble wire tags.
-        return ['\u0000toml-int', '\u0000toml-datetime', '\u0000toml-table'].some(k => Object.hasOwn(v, k))
-          ? {'\u0000toml-table': entries} : Object.fromEntries(entries);
-      }
-      return v;
-    };
-    process.stdout.write(JSON.stringify(kind === 'toml' ? tag(value) : (value === undefined ? null : value)));
+    const yaml = require('js-yaml');
+    const schema = kind === 'yaml-core' ? yaml.CORE_SCHEMA : yaml.FAILSAFE_SCHEMA;
+    const value = yaml.load(text, {schema});
+    process.stdout.write(JSON.stringify(value === undefined ? null : value));
   } catch (error) {
     process.stderr.write((error && error.code === 'MODULE_NOT_FOUND' ? 'missing:' : 'parse:') + String(error && error.message || error));
     process.exit(3);
   }
 });
 """
-
-
-def _from_node_toml(value):
-    import datetime
-    if isinstance(value, dict):
-        if "\u0000toml-int" in value:
-            return int(value["\u0000toml-int"])
-        if "\u0000toml-table" in value:
-            return {k: _from_node_toml(v) for k, v in value["\u0000toml-table"]}
-        if "\u0000toml-datetime" in value:
-            text = value["\u0000toml-datetime"]
-            if value.get("date"):
-                return datetime.date.fromisoformat(text[:10])
-            if value.get("time"):
-                return datetime.time.fromisoformat(text.split("T")[-1].rstrip("Z"))
-            stamp = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
-            return stamp.replace(tzinfo=None) if value.get("local") else stamp
-        return {k: _from_node_toml(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_from_node_toml(v) for v in value]
-    return value
 
 
 _NJS_LAUNCH = None
@@ -1653,8 +1610,8 @@ def _sibling_njs_launch_path():
 def _njs_launch_module():
     """Vendored launcher when it sits beside this file; otherwise stdlib.
 
-    Import and non-Node commands never call this. Only TOML-without-tomllib
-    and YAML need a launcher, and only those fail when Node itself is missing.
+    Import and non-Node commands never call this. Only YAML needs a launcher,
+    and only that path fails when Node itself is missing.
     """
     global _NJS_LAUNCH
     if _NJS_LAUNCH is None:
@@ -1965,7 +1922,9 @@ def _xprobe_node_run(target, *args, timeout=30, **kwargs):
 def _node_load(kind, text, node, timeout):
     if not isinstance(text, str):
         raise TypeError("text must be a string")
-    package = "smol-toml" if kind == "toml" else "js-yaml"
+    if kind not in ("yaml-failsafe", "yaml-core"):
+        raise ValueError("unknown YAML reader")
+    package = "js-yaml"
     njs_launch = _njs_launch_module()
     try:
         done = _xprobe_node_run(
@@ -1985,23 +1944,13 @@ def _node_load(kind, text, node, timeout):
     return json.loads(_decode_node_process_bytes(done.stdout))
 
 
-def load_toml(text, *, node=None, timeout=30):
-    """Parse TOML: ``tomllib`` on Python 3.11+, else Node 26+ + ``smol-toml``.
-
-    Integers are lossless, including signed 64-bit values. Dates and times
-    come back as ``datetime`` objects either way. Raises
-    ValueError for invalid TOML and RuntimeError when no backend is available.
-    """
-    try:  # stdlib on 3.11+; imported by name so older interpreters do not see a non-stdlib import
-        tomllib = importlib.import_module("tomllib")
-    except ModuleNotFoundError:
-        tomllib = None
-    if tomllib is not None and node is None:
-        try:
-            return tomllib.loads(text)
-        except tomllib.TOMLDecodeError as error:
-            raise ValueError(f"invalid TOML: {error}") from error
-    return _from_node_toml(_node_load("toml", text, node, timeout))
+def load_toml(text):
+    """Parse TOML with the standard library; preserve exact integers and date/time types."""
+    import tomllib
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(f"invalid TOML: {error}") from error
 
 
 def load_yaml(text, *, schema="failsafe", node=None, timeout=30):
@@ -2107,11 +2056,9 @@ def explain_outcome(records, target, *, skip=(), id_field=None, top=5,
             offer(lmask | rmask, 2, f'[{left}] or [{right}]')
     labels = [str(row.get(id_field, i)) if id_field else str(i) for i, row in enumerate(rows)]
     scored = []
-    # int.bit_count was added in 3.10; retain the same bitset counts on 3.9.
-    bit_count = getattr(int, 'bit_count', lambda value: bin(value).count('1'))
     for mask, (size, expr) in best.items():
-        tp, fp = bit_count(mask & want), bit_count(mask & ~want)
-        fn = bit_count(want & ~mask)
+        tp, fp = (mask & want).bit_count(), (mask & ~want).bit_count()
+        fn = (want & ~mask).bit_count()
         tn = n - tp - fp - fn
         denom = ((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)) ** 0.5
         score = (tp * tn - fp * fn) / denom if denom else 0.0
@@ -2129,7 +2076,7 @@ def explain_outcome(records, target, *, skip=(), id_field=None, top=5,
                         'fn_ids_omitted': max(0, fn - max_ids),
                         'fp_ids_truncated': fp > max_ids,
                         'fn_ids_truncated': fn > max_ids})
-    return {'schema': 'xprobe.explain.v1', 'rows': n, 'target_rows': bit_count(want),
+    return {'schema': 'xprobe.explain.v1', 'rows': n, 'target_rows': want.bit_count(),
             'predicate_count': len(preds), 'candidate_count': len(best),
             'scope': 'in-sample description; apply to new records before trusting',
             'results': results}
@@ -3322,7 +3269,7 @@ def main(argv=None):
     parser.add_argument("--windows-locale", action="store_true",
                         help="With --portability, also list I/O without encoding= and non-cp1252 bytes (hints; exit unaffected)")
     modes.add_argument("--load", nargs=2, metavar=("KIND", "FILE"),
-                       help="Print a toml|yaml|yaml-core file as JSON (tomllib, else Node 26+ smol-toml/js-yaml)")
+                       help="Print a toml|yaml|yaml-core file as JSON (TOML: tomllib; YAML: Node 26+ js-yaml)")
     modes.add_argument("--explain", metavar="FILE", help="Rank conditions explaining --target in a JSON array/JSONL file ('-' = stdin)")
     parser.add_argument("--target", metavar="FIELD=VALUE", help="Outcome for --explain; VALUE is a JSON literal")
     parser.add_argument("--target-differs", metavar="A,B", help="Outcome for --explain: fields A and B differ")

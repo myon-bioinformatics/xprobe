@@ -1,6 +1,6 @@
-"""Exact greedy parity, including ties and the Python 3.9 fallback."""
+"""Exact greedy parity against an independent set oracle, including ties."""
 import random, sys, unittest
-from pathlib import Path; from unittest.mock import patch
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import xprobe
@@ -29,8 +29,6 @@ class PopcountTests(unittest.TestCase):
             for count in (0, 1, 10, 40, 45):
                 expected = reference(candidates, pairs, count)
                 self.assertEqual(xprobe._greedy_factor_cases(candidates, pairs, count), expected)
-                with patch.object(xprobe, '_factor_popcount', lambda v: bin(v).count('1')):
-                    self.assertEqual(xprobe._greedy_factor_cases(candidates, pairs, count), expected)
 
     def test_real_corpus_and_ties_are_stable(self):
         report = xprobe.generate_factor_cases(count=10000)

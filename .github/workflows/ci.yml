@@ -158,7 +158,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
-      - name: Install JS readers for load_toml/load_yaml (tests only)
+      - name: Install js-yaml reader (tests only)
         run: npm ci --prefix tests/js --no-audit --no-fund
       - name: Compile artifact and CLI
         run: python -m py_compile xprobe.py scripts/xprobe_pytest.py scripts/run_coverage_tests.py
