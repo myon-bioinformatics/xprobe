@@ -16,7 +16,6 @@ concurrency:
 jobs:
   python-result-parity:
     name: Python result parity
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
     permissions:
       contents: read
     runs-on: ubuntu-26.04

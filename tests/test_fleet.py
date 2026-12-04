@@ -222,10 +222,28 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     assert inputs["commit-sha"] == "${{ github.sha }}"
     assert inputs["artifact-pattern"] == "test-report-*"
     matrix = jobs["test"]["strategy"]["matrix"]
-    assert json.loads(inputs["expected-reports"]) == [
+    expected = [
         f"test-report-{os_name}-py{version}/junit.xml"
         for os_name in matrix["os"] for version in matrix["python"]
     ]
+    parity = jobs["python-result-parity"]
+    # The collector always expects this report, including scheduled CI.
+    assert "if" not in parity
+    relocation = next(step for step in parity["steps"]
+                      if step.get("name") == "Relocation acceptance (Python 3.12)")
+    upload = next(step for step in parity["steps"]
+                  if step.get("name") == "Preserve relocation acceptance JUnit")
+    assert relocation["if"] == "${{ !cancelled() }}"
+    assert "--python 3.12" in relocation["run"]
+    assert "tests/test_relocation_probe.py" in relocation["run"]
+    assert upload["if"] == "always()"
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["if-no-files-found"] == "error"
+    report_path = upload["with"]["path"]
+    assert "--junitxml " + report_path in relocation["run"]
+    assert upload["with"]["name"].startswith(inputs["artifact-pattern"].removesuffix("*"))
+    expected.append(upload["with"]["name"] + "/" + Path(report_path).name)
+    assert json.loads(inputs["expected-reports"]) == expected
 
     uploads = {step["name"]: step["with"] for step in jobs["test"]["steps"]
                if step.get("uses", "").startswith("actions/upload-artifact@")}
