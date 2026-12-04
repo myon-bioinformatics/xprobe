@@ -21,10 +21,83 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "python_symbols", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
            "openxml_relationship_target", "openxml_relationships",
            "python_import_references", "discover_import_references", "duplicate_python_symbols",
-           "probe_reference_mutations", "relocation_probe"]
+           "probe_reference_mutations", "relocation_probe", "rename_python_names"]
 
 
-def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024):
+
+def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024):
+    """Rename explicit Python NAME tokens without rewriting strings or comments.
+
+    This is a lexical mutation, not a scope-aware refactoring engine. Supply
+    only unambiguous names in each file; dynamic string references deliberately
+    remain unchanged. Tokenization of f-string expressions depends on Python's
+    tokenizer version. Missing names and target collisions fail closed.
+    """
+    import io
+    import keyword
+    import tokenize
+
+    _limit(max_bytes, "max_bytes")
+    if not isinstance(source, bytes):
+        raise TypeError("source must be bytes")
+    if len(source) > max_bytes:
+        raise ValueError("source exceeds max_bytes")
+    if not isinstance(names, dict) or not names:
+        raise ValueError("names must be a nonempty mapping")
+
+    def identifier(name):
+        return (isinstance(name, str) and len(name) <= 128 and name.isascii()
+                and name.isidentifier() and not keyword.iskeyword(name)
+                and not keyword.issoftkeyword(name))
+
+    if any(not identifier(a) or not identifier(b) or a == b for a, b in names.items()):
+        raise ValueError("expected distinct ASCII identifiers, not keywords")
+    if len(set(names.values())) != len(names) or set(names) & set(names.values()):
+        raise ValueError("overlapping or duplicate rename targets")
+
+    ast.parse(source)
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
+    original = source.decode(encoding)
+    starts = [0]
+    for line in original.split("\n")[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    counts = dict.fromkeys(names, 0)
+    targets = set(names.values())
+    edits = []
+    for token in tokenize.tokenize(io.BytesIO(source).readline):
+        if token.type != tokenize.NAME:
+            continue
+        spelling = token.string
+        normalized = unicodedata.normalize("NFKC", spelling)
+        if normalized in targets:
+            raise ValueError("rename target already appears in source")
+        if normalized in names and spelling not in names:
+            raise ValueError("ambiguous normalized identifier")
+        if spelling in names:
+            line, start = token.start
+            end_line, end = token.end
+            if line != end_line:
+                raise ValueError("unexpected multiline identifier")
+            edits.append((starts[line - 1] + start, starts[line - 1] + end, names[spelling]))
+            counts[spelling] += 1
+    if not all(counts.values()):
+        raise ValueError("rename source identifier not found")
+    if len(source) + sum((len(names[name]) - len(name)) * n for name, n in counts.items()) > max_bytes:
+        raise ValueError("mutated source exceeds max_bytes")
+    pieces = []
+    cursor = 0
+    for start, end, replacement in edits:
+        pieces.extend((original[cursor:start], replacement))
+        cursor = end
+    pieces.append(original[cursor:])
+    result = "".join(pieces).encode(encoding)
+    if len(result) > max_bytes:
+        raise ValueError("mutated source exceeds max_bytes")
+    ast.parse(result)
+    return result
+
+
+def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024, python_renames=None):
     """Compare observations of a declared file set at two physical placements.
 
     files maps original POSIX-relative file names to relocated names.
@@ -33,6 +106,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024):
     A raised Exception denotes a failed execution. A baseline failure is not
     evidence of relocation failure. The caller owns process/env isolation,
     timeouts, exit-code checks and domain-specific output normalization.
+    Optional python_renames maps declared original Python files to explicit
+    old -> new NAME tokens. Only the relocated snapshot is rewritten.
     This is not a sandbox. Only trusted source trees/callables are supported.
     """
     import hashlib
@@ -84,14 +159,26 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024):
         remaining -= len(data)
         snapshots[name] = (data, stat.S_IMODE(source.stat().st_mode))
 
-    def run(layout, prefix):
+    mutated = snapshots.copy()
+    if python_renames is not None:
+        if not isinstance(python_renames, dict) or not python_renames:
+            raise ValueError("python_renames must be a nonempty mapping")
+        for name, names in python_renames.items():
+            if name not in snapshots or not name.endswith(".py"):
+                raise ValueError("rename file must be a declared Python source")
+            data, mode = snapshots[name]
+            mutated[name] = (rename_python_names(data, names, max_bytes=max_bytes), mode)
+        if sum(len(data) for data, _ in mutated.values()) > max_bytes:
+            raise ValueError("mutated files exceed max_bytes")
+
+    def run(layout, prefix, contents):
         with tempfile.TemporaryDirectory(prefix=prefix) as directory:
             workspace = Path(directory)
             placements = {}
             for name, destination in layout.items():
                 target = workspace.joinpath(*parts(destination))
                 target.parent.mkdir(parents=True, exist_ok=True)
-                data, mode = snapshots[name]
+                data, mode = contents[name]
                 target.write_bytes(data)
                 target.chmod(mode)
                 placements[name] = target
@@ -103,13 +190,16 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024):
                 raise TypeError("observe must return bytes")
             return hashlib.sha256(value).hexdigest(), None
 
-    baseline, error = run({name: name for name in files}, "xprobe-baseline-")
+    baseline, error = run({name: name for name in files}, "xprobe-baseline-", snapshots)
     result = {"schema": "xprobe-relocation/1", "status": "baseline_failed",
               "files": len(files), "baseline_sha256": baseline,
               "relocated_sha256": None, "error_type": error}
+    if python_renames is not None:
+        result["renamed_files"] = len(python_renames)
+        result["rename_rules"] = sum(len(names) for names in python_renames.values())
     if error is not None:
         return result
-    relocated, error = run(files, "xprobe-relocated 日本語 ")
+    relocated, error = run(files, "xprobe-relocated 日本語 ", mutated)
     result.update(relocated_sha256=relocated, error_type=error)
     result["status"] = ("relocated_failed" if error is not None else
                         "pass" if baseline == relocated else "output_changed")

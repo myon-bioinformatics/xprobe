@@ -684,3 +684,37 @@ or OS sandbox is provided by this API; use trusted callbacks and source trees.
 A source-checkout acceptance test is still needed to detect missing manifest
 files. Source paths must be relative regular files without symlinks; bytes are
 bounded by max_bytes. No old-directory alias is generated.
+
+#### Naming mutations within a relocation probe
+
+Supply `python_renames` to the same relocation API; no second staging engine
+is needed. For example, with a provider and a known consumer:
+
+```python
+report = relocation_probe(
+    checkout,
+    {"provider.py": "probe_module.py", "caller.py": "probe_entry.py"},
+    python_renames={
+        "provider.py": {"calculate": "probe_fn", "Worker": "ProbeClass", "instance": "probe_obj"},
+        "caller.py": {"provider": "probe_module", "calculate": "probe_fn",
+                      "Worker": "ProbeClass", "instance": "probe_obj"},
+    },
+    observe=run_acceptance,
+)
+```
+
+`rename_python_names(source_bytes, names)` implements explicit lexical NAME
+replacement, preserving strings, comments, encoding and unaffected text.
+Only the relocated snapshot is modified. Missing names, collisions, ambiguous
+normalized spellings and invalid syntax reject the plan. Python's f-string
+tokenization differs by interpreter version. The caller must select unambiguous
+ASCII names and all intended lexical references; this is not semantic binding
+analysis or an automatic refactor. Intentional external names (serialization,
+plugin registrations, public contracts, dynamic strings) require an explicit
+observer and interpretation; not every failure implies an unwanted coupling.
+
+Unlike `probe_reference_mutations` (single-site faults that a check should
+reject), this coordinated mutation should preserve declared behavior. Stale
+string-based references remain detectable. Vary one factor at a time (file
+name, identifiers, then combinations) to attribute failures; record the
+manifest and provider revisions with the test evidence.
