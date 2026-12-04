@@ -1774,6 +1774,7 @@ def probe_reference_mutations(source, *, replacements, check, seed=0, count=32,
     Each (current, replacement) pair is an explicit fault hypothesis, not an
     inferred rename. The check must return True for acceptance and False for
     rejection. Exceptions are incomplete evidence, never a detected mutant.
+    A fully detected sample is still incomplete if candidates were not selected.
     The original source is immutable; no checkout writes or execution by this
     function. The caller owns the check's effects and runtime.
     """
@@ -1858,9 +1859,10 @@ def probe_reference_mutations(source, *, replacements, check, seed=0, count=32,
         report["errors" if status == "error" else status] += 1
     report["selected_count"] = len(selected)
     report["all_candidates_selected"] = len(selected) == len(candidates)
-    report["passed"] = report["detected"] == len(selected)
+    report["passed"] = report["all_candidates_selected"] and report["detected"] == len(selected)
     report["status"] = ("incomplete" if report["errors"] else
-                        "survived" if report["survived"] else "detected")
+                        "survived" if report["survived"] else
+                        "detected" if report["all_candidates_selected"] else "incomplete")
     return report
 
 
