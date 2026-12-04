@@ -163,7 +163,7 @@ def test_cli_load(tmp_path, capsys):
         xprobe.main(["--load", "ini", str(tmp_path / "w.yml")])
 
 
-# ──── vendored njs_launch: parity with the legacy subprocess loader ────
+# ──── vendored njs_launch: direct output and error contracts ────
 
 _STDIN_CLOSED_PAYLOAD = "a = " + repr("x" * 70000) + "\n"
 _LARGE_INPUT = "k: v\n" + ("#" * (4 * 1024 * 1024 - 5))
@@ -403,93 +403,19 @@ def _write_fake_node(
     return dest
 
 
-def _legacy_node_load(kind: str, text: str, node: str | None, timeout: float):
-    """Pre-njs_launch subprocess.run loader (reference for parity tests)."""
-    import shutil
-
-    if not isinstance(text, str):
-        raise TypeError("text must be a string")
-    executable = node or shutil.which("node")
-    package = "js-yaml"
-    if executable is None:
-        raise RuntimeError(f"needs Node with {package} (npm i --no-save {package}); node not found")
-    done = subprocess.run(
-        [executable, "-e", xprobe._NODE_LOADER, kind],
-        input=text,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=timeout,
-    )
-    if done.returncode:
-        reason = done.stderr.strip()
-        if reason.startswith("missing:"):
-            raise RuntimeError(
-                f"needs Node with {package} (npm i --no-save {package}): {reason[8:][:200]}"
-            )
-        raise ValueError(
-            f"invalid {kind.split('-')[0].upper()}: {reason.removeprefix('parse:')[:300]}"
-        )
-    return json.loads(done.stdout)
-
-
-def _assert_same_outcome(old_call, new_call):
-    try:
-        old_value = old_call()
-    except BaseException as old_exc:
-        try:
-            new_call()
-        except BaseException as new_exc:
-            assert type(old_exc) is type(new_exc), (old_exc, new_exc)
-            assert str(old_exc) == str(new_exc), (old_exc, new_exc)
-            if isinstance(old_exc, subprocess.TimeoutExpired):
-                assert old_exc.timeout == new_exc.timeout
-                assert old_exc.cmd == new_exc.cmd
-            return
-        raise AssertionError(f"legacy raised {old_exc!r}, new succeeded")
-    new_value = new_call()
-    assert old_value == new_value
-
-
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_normal_load_matches_legacy(tmp_path, monkeypatch):
+def test_normal_load_returns_decoded_result(tmp_path, monkeypatch):
     monkeypatch.setenv("NODE_PATH", str(JS))
     script = _write_fake_node(
         tmp_path,
         version="v26.0.0",
         on_eval="import json, sys; sys.stdout.write(json.dumps({'ok': True}))",
     )
-    text = "a: 1\n"
-    kwargs = {"kind": "yaml-failsafe", "text": text, "node": str(script), "timeout": 30}
-
-    def old():
-        return _legacy_node_load(kwargs["kind"], kwargs["text"], kwargs["node"], kwargs["timeout"])
-
-    def new():
-        return xprobe._node_load(kwargs["kind"], kwargs["text"], kwargs["node"], kwargs["timeout"])
-
-    _assert_same_outcome(old, new)
+    assert xprobe._node_load("yaml-failsafe", "a: 1\n", str(script), 30) == {"ok": True}
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_node_missing_matches_legacy_type(monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
-    xprobe._njs_launch_module().clear_probe_cache()
-
-    def old():
-        return _legacy_node_load("yaml-failsafe", "a: 1\n", None, 30)
-
-    def new():
-        return xprobe._node_load("yaml-failsafe", "a: 1\n", None, 30)
-
-    with pytest.raises(RuntimeError, match="node not found"):
-        old()
-    with pytest.raises(RuntimeError, match=r"Node 26\+.*node not found"):
-        new()
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_node_v20_rejected_while_legacy_would_run(tmp_path, monkeypatch):
+def test_node_v20_rejected(tmp_path, monkeypatch):
     monkeypatch.setenv("NODE_PATH", str(JS))
     script = _write_fake_node(
         tmp_path,
@@ -497,14 +423,12 @@ def test_node_v20_rejected_while_legacy_would_run(tmp_path, monkeypatch):
         on_eval="import json, sys; sys.stdout.write(json.dumps({'v': 20}))",
     )
     text = "a: 1\n"
-    legacy = _legacy_node_load("yaml-failsafe", text, str(script), 30)
-    assert legacy == {"v": 20}
     with pytest.raises(RuntimeError, match=r"Node 26\+.*found Node 20"):
         xprobe._node_load("yaml-failsafe", text, str(script), 30)
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_nonzero_exit_matches_legacy(tmp_path, monkeypatch):
+def test_nonzero_exit_surfaces_parse_error(tmp_path, monkeypatch):
     monkeypatch.setenv("NODE_PATH", str(JS))
     script = _write_fake_node(
         tmp_path,
@@ -513,13 +437,8 @@ def test_nonzero_exit_matches_legacy(tmp_path, monkeypatch):
     )
     text = "a: 1\n"
 
-    def old():
-        return _legacy_node_load("yaml-failsafe", text, str(script), 30)
-
-    def new():
-        return xprobe._node_load("yaml-failsafe", text, str(script), 30)
-
-    _assert_same_outcome(old, new)
+    with pytest.raises(ValueError, match=r"^invalid YAML: bad token$"):
+        xprobe._node_load("yaml-failsafe", text, str(script), 30)
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
@@ -543,7 +462,7 @@ def test_timeout_cmd_includes_resolved_node(tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_timeout_matches_legacy(monkeypatch, tmp_path):
+def test_loader_timeout_preserves_command_and_timeout(monkeypatch, tmp_path):
     script = _write_fake_node(tmp_path, version="v26.0.0", on_eval="pass")
     cmd = [str(script), "-e", xprobe._NODE_LOADER, "yaml-failsafe"]
     timeout = 11
@@ -559,30 +478,19 @@ def test_timeout_matches_legacy(monkeypatch, tmp_path):
 
     monkeypatch.setattr(njs_launch, "run", launch_timeout)
 
-    def old():
-        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
-
-    def new():
-        return xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), timeout)
-
-    _assert_same_outcome(old, new)
+    with pytest.raises(subprocess.TimeoutExpired) as info:
+        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), timeout)
+    assert info.value.cmd == cmd
+    assert info.value.timeout == timeout
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_stdin_closed_nonzero_surfaces_legacy_value_error(tmp_path, monkeypatch):
+def test_stdin_closed_nonzero_surfaces_value_error(tmp_path, monkeypatch):
     script = _write_fake_node(tmp_path, version="v26.0.0", close_stdin_unread=True)
     monkeypatch.setenv("NODE_PATH", str(JS))
 
-    def old():
-        return _legacy_node_load("yaml-failsafe", _STDIN_CLOSED_PAYLOAD, str(script), 30)
-
-    def new():
-        return xprobe._node_load("yaml-failsafe", _STDIN_CLOSED_PAYLOAD, str(script), 30)
-
-    with pytest.raises(ValueError, match="invalid YAML: boom"):
-        old()
-    with pytest.raises(ValueError, match="invalid YAML: boom"):
-        new()
+    with pytest.raises(ValueError, match=r"^invalid YAML: boom$"):
+        xprobe._node_load("yaml-failsafe", _STDIN_CLOSED_PAYLOAD, str(script), 30)
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
@@ -590,18 +498,10 @@ def test_explicit_missing_node_path_raises_file_not_found(tmp_path, monkeypatch)
     missing = tmp_path / "definitely-not-node"
     assert not missing.exists()
 
-    def old():
-        return _legacy_node_load("yaml-failsafe", "a: 1\n", str(missing), 30)
-
-    def new():
-        return xprobe._node_load("yaml-failsafe", "a: 1\n", str(missing), 30)
-
-    with pytest.raises(FileNotFoundError) as old_exc:
-        old()
-    with pytest.raises(FileNotFoundError) as new_exc:
-        new()
-    assert new_exc.value.errno == errno.ENOENT
-    assert str(missing) in (new_exc.value.filename or "")
+    with pytest.raises(FileNotFoundError) as info:
+        xprobe._node_load("yaml-failsafe", "a: 1\n", str(missing), 30)
+    assert info.value.errno == errno.ENOENT
+    assert str(missing) in (info.value.filename or "")
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
