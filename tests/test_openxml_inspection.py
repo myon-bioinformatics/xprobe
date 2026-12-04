@@ -207,3 +207,50 @@ class XmlInventory(unittest.TestCase):
                                "--xml-inventory", "-"], input=b'<bad>', capture_output=True, timeout=15)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
+
+
+class OpenXmlRelationshipContract(unittest.TestCase):
+    def test_resolve_internal_uris_for_all_office_formats(self):
+        cases = [
+            ("_rels/.rels", "ppt/presentation.xml", "ppt/presentation.xml"),
+            ("ppt/_rels/presentation.xml.rels", "slides/slide1.xml", "ppt/slides/slide1.xml"),
+            ("xl/_rels/workbook.xml.rels", "/xl/worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
+            ("word/_rels/document.xml.rels", "media/a%20b.png", "word/media/a b.png"),
+            ("ppt/slides/_rels/slide1.xml.rels", "../media/picture.png", "ppt/media/picture.png"),
+            ("_rels/document.xml.rels", "media/image.png#fragment", "media/image.png"),
+        ]
+        for part, target, expected in cases:
+            with self.subTest(part=part, target=target):
+                self.assertEqual(xprobe.openxml_relationship_target(part, target), expected)
+
+    def test_reject_invalid_targets_and_relationship_parts(self):
+        part = "ppt/_rels/presentation.xml.rels"
+        for target in ("", "https://example.org/a", "//host/file", "../../x",
+                       "/../../x", "%2e%2e/%2e%2e/x", "bad%ZZ", "bad%FF",
+                       "a%00b", "a%5cb", "a\\b", "a?query", "a/", "a\nb"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                xprobe.openxml_relationship_target(part, target)
+        for path in ("ppt/../_rels/a.rels", "ppt/document.xml", "/_rels/.rels", "ppt/_rels/.rels"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                xprobe.openxml_relationship_target(path, "a.xml")
+
+    def test_ordered_decoder_and_package_probe_share_findings(self):
+        part = "ppt/_rels/presentation.xml.rels"
+        raw = (f'<Relationships xmlns="{_REL}">'
+               '<Relationship Id="a" Type="slide" Target="slides/slide1.xml"/>'
+               '<Relationship Id="b" Type="slide" Target="/ppt/slides/slide1.xml"/>'
+               '<Relationship Id="c" Type="hyperlink" TargetMode="External" Target="https://example.org/private"/>'
+               '<Relationship Id="a" Type="slide" Target="../../outside.xml"/>'
+               '</Relationships>').encode()
+        report = xprobe.openxml_relationships(raw, part)
+        rows = report["relationships"]
+        self.assertEqual([row["id"] for row in rows], ["a", "b", "c", "a"])
+        self.assertEqual([row["member"] for row in rows],
+                         ["ppt/slides/slide1.xml", "ppt/slides/slide1.xml", None, None])
+        self.assertNotIn("private", json.dumps(report))
+        self.assertEqual(report["issues"], [
+            {"kind": "duplicate_or_empty_id", "part": part},
+            {"kind": "invalid_target", "part": part}])
+        self.assertEqual(xprobe.inspect_openxml(package({part: raw}))["issues"], report["issues"])
+        with self.assertRaises(ValueError):
+            xprobe.openxml_relationships(b"<!DOCTYPE x><x/>", part)
