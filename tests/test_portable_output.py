@@ -1,10 +1,10 @@
 """scripts/portable_output.py: bounded line selection and receipts for process runner output."""
-import importlib.util, re, unittest
-from pathlib import Path
+import re
+import unittest
 
-spec = importlib.util.spec_from_file_location("portable_output", Path(__file__).resolve().parents[1] / "scripts" / "portable_output.py")
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+from scripts.xprobe_support import load_vendored
+
+module = load_vendored("xprobe_portable_output", "scripts/portable_output.py")
 
 class PortableOutputTests(unittest.TestCase):
     def test_default_pattern(self):

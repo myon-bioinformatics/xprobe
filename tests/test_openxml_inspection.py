@@ -1,7 +1,6 @@
 """Read-only OpenXML package inspection: stdlib API and CLI regressions."""
 import io
 import json
-import subprocess
 import sys
 import unittest
 import zipfile
@@ -10,6 +9,12 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 import xprobe
+from scripts.xprobe_support import load_vendored
+
+_cli_args = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+Command = _cli_args.Command
+run_command_bytes = _cli_args.run_command_bytes
+run_cli = _cli_args.run_cli
 
 
 _TYPES = b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
@@ -53,9 +58,8 @@ class OpenXmlInspection(unittest.TestCase):
             path = Path(folder) / "a.pptx"
             path.write_bytes(payload)
             self.assertEqual(xprobe.inspect_openxml(path), result)
-            proc = subprocess.run([sys.executable, "-S", str(Path(xprobe.__file__)),
-                                   "--openxml", str(path)],
-                                  capture_output=True, text=True, timeout=15)
+            proc = run_cli(Path(xprobe.__file__), "--openxml", str(path),
+                           python_options=("-S",), timeout=15)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout), result)
 
@@ -127,9 +131,8 @@ class OpenXmlInspection(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "bad.pptx"
             path.write_bytes(package({"docProps/app.xml": b"<bad"}))
-            proc = subprocess.run([sys.executable, "-S", str(Path(xprobe.__file__)),
-                                   "--openxml", str(path)],
-                                  capture_output=True, text=True, timeout=15)
+            proc = run_cli(Path(xprobe.__file__), "--openxml", str(path),
+                           python_options=("-S",), timeout=15)
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(json.loads(proc.stdout)["issues"][0]["kind"], "invalid_xml")
 
@@ -189,7 +192,7 @@ class XmlInventory(unittest.TestCase):
             path.write_bytes(raw)
             cmd = [sys.executable, "-S", str(Path(xprobe.__file__)), "--xml-inventory"]
             for source, data in ((str(path), None), ("-", raw)):
-                proc = subprocess.run(cmd + [source], input=data, capture_output=True, timeout=15)
+                proc = run_command_bytes(Command((*cmd, source)), stdin=data, timeout=15)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(json.loads(proc.stdout), report)
 
@@ -203,8 +206,10 @@ class XmlInventory(unittest.TestCase):
         for kwargs in ({"max_bytes": 2}, {"max_depth": 1}, {"max_nodes": 2}, {"max_nodes": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 xprobe.xml_inventory(b'<x><y/>text</x>', **kwargs)
-        proc = subprocess.run([sys.executable, "-S", str(Path(xprobe.__file__)),
-                               "--xml-inventory", "-"], input=b'<bad>', capture_output=True, timeout=15)
+        proc = run_command_bytes(
+            Command((sys.executable, "-S", str(Path(xprobe.__file__)), "--xml-inventory", "-")),
+            stdin=b'<bad>', timeout=15, allowed_codes=(2,),
+        )
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
 
