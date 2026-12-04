@@ -21,7 +21,100 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "python_symbols", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
            "openxml_relationship_target", "openxml_relationships",
            "python_import_references", "discover_import_references", "duplicate_python_symbols",
-           "probe_reference_mutations"]
+           "probe_reference_mutations", "relocation_probe"]
+
+
+def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024):
+    """Compare observations of a declared file set at two physical placements.
+
+    files maps original POSIX-relative file names to relocated names.
+    observe(workspace, placements) receives a fresh temporary directory and
+    original-name -> absolute staged Path mapping; return comparable bytes.
+    A raised Exception denotes a failed execution. A baseline failure is not
+    evidence of relocation failure. The caller owns process/env isolation,
+    timeouts, exit-code checks and domain-specific output normalization.
+    This is not a sandbox. Only trusted source trees/callables are supported.
+    """
+    import hashlib
+    import tempfile
+
+    _limit(max_bytes, "max_bytes")
+    if not isinstance(files, dict) or not files:
+        raise ValueError("files must be a nonempty original-to-relocated mapping")
+    if not callable(observe):
+        raise TypeError("observe must be callable")
+
+    def parts(name):
+        if not isinstance(name, str) or "\\" in name or ":" in name or "\x00" in name:
+            raise ValueError("expected POSIX-relative file name")
+        result = tuple(name.split("/"))
+        if any(part in ("", ".", "..") for part in result):
+            raise ValueError("expected POSIX-relative file name")
+        return result
+
+    def validate_layout(names):
+        seen = set()
+        for name in names:
+            key = tuple(part.casefold() for part in parts(name))
+            if key in seen:
+                raise ValueError("duplicate file placement")
+            seen.add(key)
+        if any(key[:i] in seen for key in seen for i in range(1, len(key))):
+            raise ValueError("file placement conflicts with a directory")
+
+    validate_layout(files)
+    validate_layout(files.values())
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("root must be a directory")
+    snapshots = {}
+    remaining = max_bytes
+    for name in files:
+        source = root
+        for part in parts(name):
+            source = source / part
+            if source.is_symlink():
+                raise ValueError("symlink in declared source path")
+        if not source.is_file():
+            raise ValueError("declared source is not a regular file: " + name)
+        with source.open("rb") as stream:
+            data = stream.read(remaining + 1)
+        if len(data) > remaining:
+            raise ValueError("declared source bytes exceed max_bytes")
+        remaining -= len(data)
+        snapshots[name] = (data, stat.S_IMODE(source.stat().st_mode))
+
+    def run(layout, prefix):
+        with tempfile.TemporaryDirectory(prefix=prefix) as directory:
+            workspace = Path(directory)
+            placements = {}
+            for name, destination in layout.items():
+                target = workspace.joinpath(*parts(destination))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                data, mode = snapshots[name]
+                target.write_bytes(data)
+                target.chmod(mode)
+                placements[name] = target
+            try:
+                value = observe(workspace, placements)
+            except Exception as exc:
+                return None, type(exc).__name__
+            if not isinstance(value, bytes):
+                raise TypeError("observe must return bytes")
+            return hashlib.sha256(value).hexdigest(), None
+
+    baseline, error = run({name: name for name in files}, "xprobe-baseline-")
+    result = {"schema": "xprobe-relocation/1", "status": "baseline_failed",
+              "files": len(files), "baseline_sha256": baseline,
+              "relocated_sha256": None, "error_type": error}
+    if error is not None:
+        return result
+    relocated, error = run(files, "xprobe-relocated 日本語 ")
+    result.update(relocated_sha256=relocated, error_type=error)
+    result["status"] = ("relocated_failed" if error is not None else
+                        "pass" if baseline == relocated else "output_changed")
+    return result
+
 
 
 def _limit(value, name):
