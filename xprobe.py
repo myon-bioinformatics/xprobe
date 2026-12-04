@@ -1080,44 +1080,111 @@ def search_files(root, pattern=None, *, regex=False, ignore_case=False,
     return report
 
 
-def _definition_fingerprint(node, mode):
-    """Exact or rename-normalized AST fingerprint; never execute source."""
+def _scope_normalized_definition(node, table):
+    """Normalize supported function bindings, not their external references."""
+    from copy import deepcopy
+
+    if table is None or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    if getattr(node, "type_params", ()):
+        return None
+    # Do not guess at closures, special binders, annotation scopes or
+    # assignment expressions (including the outer binding of a walrus in a
+    # comprehension). These remain explicitly exact-only.
+    unsupported = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+                   ast.TypeAlias, ast.AnnAssign, ast.NamedExpr, ast.Nonlocal)
+    for statement in node.body:
+        for part in ast.walk(statement):
+            if (isinstance(part, unsupported)
+                    or (isinstance(part, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar))
+                        and part.name is not None)
+                    or (isinstance(part, ast.MatchMapping) and part.rest is not None)):
+                return None
+            if isinstance(part, ast.comprehension):
+                if any(not isinstance(item, (ast.Name, ast.Tuple, ast.List, ast.Starred, ast.Store))
+                       for item in ast.walk(part.target)):
+                    return None
+
+    node = deepcopy(node)
+    # A compiler table may include inlined comprehension locals on some
+    # Python versions. Only ordinary function-local sites are rewritten in
+    # the root frame; comprehension targets get their own frame.
+    root_names = {symbol.get_name() for symbol in table.get_symbols()
+                  if symbol.is_local() and not (symbol.is_global() or symbol.is_nonlocal()
+                                                or symbol.is_imported() or symbol.is_namespace())}
+
+    class Normalize(ast.NodeTransformer):
+        def __init__(self):
+            self.frames = [(root_names, {}, 0)]
+            self.next_frame = 1
+
+        def name(self, value):
+            for allowed, names, identity in reversed(self.frames):
+                if value in allowed:
+                    return names.setdefault(value, f"<binding:{identity}:{len(names)}>")
+            return value
+
+        def visit_Name(self, part):
+            part.id = self.name(part.id)
+            return part
+
+        def comprehension(self, part):
+            # First iterable belongs to the surrounding scope. All targets,
+            # filters, subsequent iterables and the result belong to the
+            # comprehension scope, even when CPython inlines the bytecode.
+            generators = part.generators
+            generators[0].iter = self.visit(generators[0].iter)
+            local = {item.id for gen in generators for item in ast.walk(gen.target)
+                     if isinstance(item, ast.Name)}
+            self.frames.append((local, {}, self.next_frame))
+            self.next_frame += 1
+            try:
+                for index, gen in enumerate(generators):
+                    if index:
+                        gen.iter = self.visit(gen.iter)
+                    gen.target = self.visit(gen.target)
+                    gen.ifs = [self.visit(item) for item in gen.ifs]
+                if isinstance(part, ast.DictComp):
+                    part.key, part.value = self.visit(part.key), self.visit(part.value)
+                else:
+                    part.elt = self.visit(part.elt)
+            finally:
+                self.frames.pop()
+            return part
+
+        visit_ListComp = comprehension
+        visit_SetComp = comprehension
+        visit_DictComp = comprehension
+        visit_GeneratorExp = comprehension
+
+    normalizer = Normalize()
+    node.name = "<definition>"
+    args = node.args
+    # Default expressions, decorators and annotations belong to an enclosing
+    # scope, not the function body. Leave all of them unchanged.
+    for arg in (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg):
+        if arg is not None:
+            arg.arg = normalizer.name(arg.arg)
+    if (node.body and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+            and isinstance(node.body[0].value.value, str)):
+        node.body = node.body[1:]
+    node.body = [normalizer.visit(part) for part in node.body]
+    return node
+
+
+def _definition_fingerprint(node, mode, table=None):
+    """Return a digest and explicit normalization coverage; never execute source."""
     from hashlib import sha256
 
+    kind = "exact"
     if mode == "renamed":
-        from copy import deepcopy
-
-        node = deepcopy(node)
-        definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        # Scope-insensitive: retain external names and attributes, but
-        # normalize declared definitions, arguments and assigned identifiers.
-        bound = set()
-        for part in ast.walk(node):
-            if isinstance(part, definitions):
-                bound.add(part.name)
-                if (part.body and isinstance(part.body[0], ast.Expr)
-                        and isinstance(part.body[0].value, ast.Constant)
-                        and isinstance(part.body[0].value.value, str)):
-                    part.body = part.body[1:]
-            elif isinstance(part, ast.arg):
-                bound.add(part.arg)
-            elif isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
-                bound.add(part.id)
-        names = {}
-
-        def rename(name):
-            if name not in bound:
-                return name
-            return names.setdefault(name, "<local:" + str(len(names)) + ">")
-
-        for part in ast.walk(node):
-            if isinstance(part, definitions):
-                part.name = rename(part.name)
-            elif isinstance(part, ast.arg):
-                part.arg = rename(part.arg)
-            elif isinstance(part, ast.Name):
-                part.id = rename(part.id)
-    return sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()
+        normalized = _scope_normalized_definition(node, table)
+        if normalized is None:
+            kind = "exact_only"
+        else:
+            node, kind = normalized, "scope_normalized"
+    return sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest(), kind
 
 
 def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerprint_mode="exact"):
@@ -1134,9 +1201,11 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerpr
     With fingerprint=True, include a SHA-256 of the definition's AST (names,
     signature, decorators, docstrings and body; no source coordinates).
     Compare these only within the same Python AST grammar. The explicit
-    fingerprint_mode="renamed" ignores docstrings and consistently normalizes
-    definitions, arguments and assigned identifiers; it is a review hint,
-    not scope-aware equivalence or a deletion decision.
+    fingerprint_mode="renamed" uses compiler-classified bindings in supported
+    module-level functions and separate comprehension frames. External names,
+    defaults, decorators and attributes are retained. Unsupported definitions
+    are explicitly exact_only; fingerprints are review hints, not equivalence
+    or deletion decisions. The fingerprint_kind field records coverage.
     """
     if type(fingerprint) is not bool:
         raise TypeError("fingerprint must be bool")
@@ -1151,6 +1220,11 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerpr
     definitions = {ast.ClassDef: "class", ast.FunctionDef: "function",
                    ast.AsyncFunctionDef: "async_function"}
     rows = []
+    tables = {}
+    if fingerprint and fingerprint_mode == "renamed":
+        for table in _python_scope_table(source).get_children():
+            if table.get_type() == "function":
+                tables.setdefault((table.get_name(), table.get_lineno()), []).append(table)
     pending = [(ast.parse(source), "")]
     while pending:
         node, scope = pending.pop()
@@ -1163,7 +1237,12 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerpr
                 row = {"name": node.name, "qualname": qualified,
                        "kind": kind, "line": node.lineno}
                 if fingerprint:
-                    row["ast_sha256"] = _definition_fingerprint(node, fingerprint_mode)
+                    matches = tables.get((node.name, node.lineno), ()) if not scope else ()
+                    digest, coverage = _definition_fingerprint(
+                        node, fingerprint_mode, matches[0] if len(matches) == 1 else None)
+                    row["ast_sha256"] = digest
+                    if fingerprint_mode == "renamed":
+                        row["fingerprint_kind"] = coverage
                 rows.append(row)
             scope = qualified + "."
         pending.extend((child, scope) for child in ast.iter_child_nodes(node))
@@ -1710,7 +1789,12 @@ def duplicate_python_symbols(roots=(".",), *, include=("*.py",), patterns=("*",)
                                max_symbols=max_symbols, fingerprint=True,
                                fingerprint_mode=fingerprint_mode)
         symbols = scan.pop("symbols")
-        scans.append({**scan, "symbol_count": len(symbols)})
+        summary = {**scan, "symbol_count": len(symbols)}
+        if fingerprint_mode == "renamed":
+            summary["scope_normalized"] = sum(row["fingerprint_kind"] == "scope_normalized"
+                                              for row in symbols)
+            summary["exact_only"] = len(symbols) - summary["scope_normalized"]
+        scans.append(summary)
         for row in symbols:
             digest = row.pop("ast_sha256")
             by_hash.setdefault(digest, []).append({"root": str(root), **row})
@@ -1721,6 +1805,8 @@ def duplicate_python_symbols(roots=(".",), *, include=("*.py",), patterns=("*",)
             "python_version": list(sys.version_info[:3]),
             "complete": all(r["scanned"] and not (r["errors"] or r["skipped"] or r["truncated"])
                             for r in scans),
+            "normalization_complete": (all(not scan.get("exact_only", 0) for scan in scans)
+                                       if fingerprint_mode == "renamed" else None),
             "scans": scans, "groups": groups}
 
 
@@ -3853,9 +3939,12 @@ def main(argv=None):
                         print("truncated: " + scan["path"], file=sys.stderr)
                     if not scan["scanned"]:
                         print("no Python sources scanned: " + scan["path"], file=sys.stderr)
+                    if scan.get("exact_only"):
+                        print(f"exact-only definitions: {scan['path']} ({scan['exact_only']})", file=sys.stderr)
             else:
                 print(json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2))
-            return 2 if not report["complete"] else (1 if report["groups"] else 0)
+            return (2 if not report["complete"] or report["normalization_complete"] is False
+                    else 1 if report["groups"] else 0)
         if args.retired_import or args.call_reference:
             scan = discover_import_references if args.retired_import else discover_call_references
             options = ({"names": args.retired_import, "python_code_calls": args.python_code_call or ()}

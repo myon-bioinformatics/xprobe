@@ -843,5 +843,6 @@ Every selected AST site must match a token; unsupported tokenizer behavior is
 not silently accepted. Reflection (e.g. locals()["value"]) can still fail in
 the candidate by design. Use an observer to validate behavior. This limited
 step does not yet resolve individual closure references, methods, imports or
-scope-normalized duplicate fingerprints. NagoyAction manifest integration is
-a follow-up after the provider revision is accepted.
+scope-normalized duplicate fingerprints for unsupported scopes. See
+[stdlib discovery](docs/stdlib-discovery.md#scope-aware-renamed-fingerprints)
+for the supported normalization and explicit incomplete cases.

@@ -206,3 +206,28 @@ provider. Finally the removed clone leaves a clean scan (exit 0). The test
 does not establish general semantic equivalence or prove all other consumers
 are independent; it validates the detection-to-retirement mechanism with a
 controlled, reproducible counterexample.
+
+### Scope-aware renamed fingerprints
+
+The existing renamed fingerprint now uses the Python compiler's lexical
+symbol table for supported module-level function definitions. Parameters and
+ordinary assigned locals are normalized by binding, not file-wide spelling.
+Comprehensions have separate lexical frames; their first iterable is evaluated
+in the surrounding frame. External names, imported names, attributes,
+defaults, decorators, annotations and constants are retained. This is a
+candidate detector, not a proof of behavior, keyword API or reflective
+equivalence.
+
+Nested definitions/closures, classes, lambdas, generic definitions, local
+annotations, assignment expressions and special binders are exact-only until
+their binding semantics are supported. The report distinguishes
+`fingerprint_kind` (`scope_normalized` or `exact_only`), per-scan counts,
+and `normalization_complete`. In renamed mode CLI exit 2 also covers
+incomplete normalization, even when the source scan itself is complete.
+Exact-only matches can still appear in the groups. Narrow the declared
+symbol scope for a conclusive renamed-fingerprint experiment; do not
+interpret an incomplete report as absence of duplicates.
+
+Use existing mutation and acceptance probes to validate any actual removal.
+Digests for renamed mode are intentionally changed; compare new results
+under a fixed xprobe revision and Python AST grammar.
