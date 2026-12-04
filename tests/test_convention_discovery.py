@@ -504,3 +504,46 @@ def test_duplicate_symbols_standalone_cli(tmp_path):
                      python_options=("-I", "-S"), cwd=tmp_path, timeout=20)
     assert result.returncode == 1, result.stderr
     assert len(result.json()["groups"][0]["definitions"]) == 2
+
+
+def test_renamed_fingerprint_finds_reintroduced_copies_without_matching_different_operations(tmp_path):
+    first = "def compute(values):\n    result = [value * 2 for value in values]\n    return sum(result)\n"
+    renamed = ('def calculate(items):\n    """copied implementation"""\n'
+               '    terms = [item * 2 for item in items]\n    return sum(terms)\n')
+    (tmp_path / "canonical.py").write_text(first, encoding="utf-8")
+    (tmp_path / "rogue.py").write_text(renamed, encoding="utf-8")
+    (tmp_path / "different.py").write_text(renamed.replace("sum(terms)", "max(terms)"), encoding="utf-8")
+    (tmp_path / "different_constant.py").write_text(renamed.replace("item * 2", "item * 3"), encoding="utf-8")
+    (tmp_path / "different_reference.py").write_text(renamed.replace("sum(terms)", "sum(items)"), encoding="utf-8")
+    exact = xprobe.duplicate_python_symbols([tmp_path])
+    assert exact["fingerprint_mode"] == "exact" and exact["groups"] == []
+    report = xprobe.duplicate_python_symbols([tmp_path], fingerprint_mode="renamed")
+    assert report["complete"] and report["fingerprint_mode"] == "renamed"
+    assert len(report["groups"]) == 1
+    assert {r["path"] for r in report["groups"][0]["definitions"]} == {"canonical.py", "rogue.py"}
+    assert {r["name"] for r in report["groups"][0]["definitions"]} == {"compute", "calculate"}
+    assert "copied implementation" not in json.dumps(report)
+    with pytest.raises(ValueError, match="unknown fingerprint mode"):
+        xprobe.python_symbols(first, fingerprint=True, fingerprint_mode="invalid")
+
+
+def test_renamed_fingerprint_preserves_attributes_and_distinct_identifiers():
+    def digest(source):
+        return xprobe.python_symbols(source, fingerprint=True, fingerprint_mode="renamed")[0]["ast_sha256"]
+    first = "def read(a, b): return a.get(b)"
+    assert digest(first) == digest("def fetch(x, y): return x.get(y)")
+    assert digest(first) != digest("def fetch(x, y): return x.put(y)")
+    assert digest(first) != digest("def fetch(x, y): return x.get(x)")
+    assert digest(first) != digest("async def fetch(x, y): return x.get(y)")
+
+
+def test_renamed_fingerprint_cli_reports_mode_and_candidates(tmp_path, capsys):
+    (tmp_path / "a.py").write_text("def first(x): return x + 1\n")
+    (tmp_path / "b.py").write_text("def second(y): return y + 1\n")
+    args = ["--duplicate-symbols", "--root", str(tmp_path)]
+    assert xprobe.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["groups"] == []
+    assert xprobe.main(args + ["--duplicate-fingerprint", "renamed"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["complete"] and report["fingerprint_mode"] == "renamed"
+    assert len(report["groups"]) == 1

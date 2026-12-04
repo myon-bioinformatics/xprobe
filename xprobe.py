@@ -877,7 +877,47 @@ def search_files(root, pattern=None, *, regex=False, ignore_case=False,
     return report
 
 
-def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False):
+def _definition_fingerprint(node, mode):
+    """Exact or rename-normalized AST fingerprint; never execute source."""
+    from hashlib import sha256
+
+    if mode == "renamed":
+        from copy import deepcopy
+
+        node = deepcopy(node)
+        definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        # Scope-insensitive: retain external names and attributes, but
+        # normalize declared definitions, arguments and assigned identifiers.
+        bound = set()
+        for part in ast.walk(node):
+            if isinstance(part, definitions):
+                bound.add(part.name)
+                if (part.body and isinstance(part.body[0], ast.Expr)
+                        and isinstance(part.body[0].value, ast.Constant)
+                        and isinstance(part.body[0].value.value, str)):
+                    part.body = part.body[1:]
+            elif isinstance(part, ast.arg):
+                bound.add(part.arg)
+            elif isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del)):
+                bound.add(part.id)
+        names = {}
+
+        def rename(name):
+            if name not in bound:
+                return name
+            return names.setdefault(name, "<local:" + str(len(names)) + ">")
+
+        for part in ast.walk(node):
+            if isinstance(part, definitions):
+                part.name = rename(part.name)
+            elif isinstance(part, ast.arg):
+                part.arg = rename(part.arg)
+            elif isinstance(part, ast.Name):
+                part.id = rename(part.id)
+    return sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()
+
+
+def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerprint_mode="exact"):
     """Find Python definitions by shell-style name pattern, without importing.
 
     ``source`` is str or Python source bytes (encoding cookies/BOM supported).
@@ -890,12 +930,15 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False):
     parsing follows the running interpreter's grammar and is not a sandbox.
     With fingerprint=True, include a SHA-256 of the definition's AST (names,
     signature, decorators, docstrings and body; no source coordinates).
-    Compare these only within the same Python AST grammar.
+    Compare these only within the same Python AST grammar. The explicit
+    fingerprint_mode="renamed" ignores docstrings and consistently normalizes
+    definitions, arguments and assigned identifiers; it is a review hint,
+    not scope-aware equivalence or a deletion decision.
     """
-    from hashlib import sha256
-
     if type(fingerprint) is not bool:
         raise TypeError("fingerprint must be bool")
+    if fingerprint_mode not in ("exact", "renamed"):
+        raise ValueError("unknown fingerprint mode")
     if not isinstance(source, (str, bytes)):
         raise TypeError("source must be str or bytes")
     patterns = _globs((pattern,) if isinstance(pattern, str) else pattern)
@@ -917,7 +960,7 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False):
                 row = {"name": node.name, "qualname": qualified,
                        "kind": kind, "line": node.lineno}
                 if fingerprint:
-                    row["ast_sha256"] = sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest()
+                    row["ast_sha256"] = _definition_fingerprint(node, fingerprint_mode)
                 rows.append(row)
             scope = qualified + "."
         pending.extend((child, scope) for child in ast.iter_child_nodes(node))
@@ -1249,7 +1292,8 @@ def discover_files(root=".", *, include=("*",), exclude_dirs=_DEFAULT_EXCLUDE,
 
 def discover_python(root=".", *, include=("*.py",), patterns=("*",), kinds=(),
                     exclude_dirs=_DEFAULT_EXCLUDE, include_hidden=False,
-                    max_files=5000, max_bytes=1_000_000, max_symbols=1000, fingerprint=False):
+                    max_files=5000, max_bytes=1_000_000, max_symbols=1000, fingerprint=False,
+                    fingerprint_mode="exact"):
     """Find Python definitions across files using injected filename/name rules.
 
     No test naming convention is built in. Multiple patterns are ORed; kinds
@@ -1260,19 +1304,21 @@ def discover_python(root=".", *, include=("*.py",), patterns=("*",), kinds=(),
     _limit(max_symbols, "max_symbols")
     # Validate filters even for empty roots; retain generator inputs once.
     patterns, kinds = _globs(patterns), _globs(kinds)
-    python_symbols("", pattern=patterns, kinds=kinds, fingerprint=fingerprint)
+    python_symbols("", pattern=patterns, kinds=kinds, fingerprint=fingerprint,
+                   fingerprint_mode=fingerprint_mode)
     return _discover_python_rows(root, include=include, exclude_dirs=exclude_dirs,
                                  include_hidden=include_hidden, max_files=max_files,
                                  max_bytes=max_bytes, max_rows=max_symbols, key="symbols",
                                  reader=lambda source: python_symbols(source, pattern=patterns, kinds=kinds,
-                                                                      fingerprint=fingerprint))
+                                                                      fingerprint=fingerprint,
+                                                                      fingerprint_mode=fingerprint_mode))
 
 
 def duplicate_python_symbols(roots=(".",), *, include=("*.py",), patterns=("*",),
                              kinds=("function", "async_function"), exclude_dirs=_DEFAULT_EXCLUDE,
                              include_hidden=False, max_files=5000, max_bytes=1_000_000,
-                             max_symbols=1000):
-    """Group identical definition ASTs across explicit, disjoint source roots.
+                             max_symbols=1000, fingerprint_mode="exact"):
+    """Group exact or rename-normalized ASTs across explicit, disjoint roots.
 
     Uses the same bounded discovery, not imports, execution, source-text
     copying or a second AST traversal. Exact AST matches are review candidates:
@@ -1299,7 +1345,8 @@ def duplicate_python_symbols(roots=(".",), *, include=("*.py",), patterns=("*",)
         scan = discover_python(root, include=include, patterns=patterns, kinds=kinds,
                                exclude_dirs=exclude_dirs, include_hidden=include_hidden,
                                max_files=max_files, max_bytes=max_bytes,
-                               max_symbols=max_symbols, fingerprint=True)
+                               max_symbols=max_symbols, fingerprint=True,
+                               fingerprint_mode=fingerprint_mode)
         symbols = scan.pop("symbols")
         scans.append({**scan, "symbol_count": len(symbols)})
         for row in symbols:
@@ -1308,6 +1355,7 @@ def duplicate_python_symbols(roots=(".",), *, include=("*.py",), patterns=("*",)
     groups = [{"ast_sha256": digest, "definitions": rows}
               for digest, rows in sorted(by_hash.items()) if len(rows) > 1]
     return {"schema": "xprobe-duplicate-python-symbols/1",
+            "fingerprint_mode": fingerprint_mode,
             "python_version": list(sys.version_info[:3]),
             "complete": all(r["scanned"] and not (r["errors"] or r["skipped"] or r["truncated"])
                             for r in scans),
@@ -3276,7 +3324,9 @@ def main(argv=None):
     modes.add_argument("--symbols", metavar="PATH", help="Find Python definitions in a file or directory")
     modes.add_argument("--discover", action="store_true", help="Discover files under --root using --include conventions")
     modes.add_argument("--duplicate-symbols", action="store_true",
-                       help="Group exact Python definition ASTs across --root values (0 clean, 1 candidates, 2 incomplete)")
+                       help="Group Python definition ASTs across --root values (0 clean, 1 candidates, 2 incomplete)")
+    parser.add_argument("--duplicate-fingerprint", choices=("exact", "renamed"), default="exact",
+                        help="--duplicate-symbols: retain exact names or normalize declared identifiers")
     modes.add_argument("--retired-import", action="append", metavar="NAME",
                        help="Find explicit references to an old dotted import name; repeat for OR (0 clean, 1 findings, 2 incomplete)")
     parser.add_argument("--python-code-call", action="append", metavar="NAME",
@@ -3383,7 +3433,8 @@ def main(argv=None):
                 include=args.include if args.include is not None else ("*.py",),
                 exclude_dirs=_DEFAULT_EXCLUDE + tuple(args.exclude_dir or ()),
                 include_hidden=args.include_hidden, max_files=args.max_files,
-                max_bytes=args.max_bytes, max_symbols=args.max_matches)
+                max_bytes=args.max_bytes, max_symbols=args.max_matches,
+                fingerprint_mode=args.duplicate_fingerprint)
             if args.brief:
                 for group in report["groups"]:
                     for row in group["definitions"]:
