@@ -623,3 +623,7 @@ For Python imports in another project, use `uv add /absolute/path/to/xprobe` and
 `uv run python -c 'import xprobe'`. `uv tool install` uses a separate environment.
 Use a reviewed full commit SHA instead of `main` when reproducibility is required.
 Only `xprobe.py` is installed; development dependency groups are not runtime requirements.
+
+## Shared CPython branch-trace helper
+
+`scripts/branch_trace.py` owns the standard-library-only opcode branch tracer formerly maintained independently in TaxOntOy and OnTautoLogy. Consumers lock the exact source and license, and keep their own selection of target modules, trace receipt aggregation and coverage policies. The provider tests the large-jump and subprocess contracts. This helper is separate from the installed single-file xprobe CLI; it does not add a runtime dependency. CPython bytecode-version regressions must be diagnosed here rather than patched independently in consumers.
