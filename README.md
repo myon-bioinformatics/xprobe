@@ -718,3 +718,39 @@ reject), this coordinated mutation should preserve declared behavior. Stale
 string-based references remain detectable. Vary one factor at a time (file
 name, identifiers, then combinations) to attribute failures; record the
 manifest and provider revisions with the test evidence.
+
+
+#### Deletion mutation (removal of a redundant provider)
+
+Use the same `relocation_probe` with an identity layout to compare a known
+working baseline against a candidate with deliberately removed files or
+unique top-level Python function/async function/class definitions. For example:
+
+```python
+report = relocation_probe(
+    root,
+    {"canonical.py": "canonical.py", "legacy.py": "legacy.py",
+     "consumer.py": "consumer.py"},
+    observe=observe,
+    delete_files=["legacy.py"],
+)
+```
+
+For a symbol trial instead, supply
+`python_deletions={"legacy.py": ["old_function", "OldClass"]}` and omit
+`delete_files`. Only declared original names may be removed; there are no
+implicit aliases, recursive discovery or source-tree writes. The remaining
+AST is checked before running the observer. Do not mix removal with
+relocation/renaming in one trial. Multiple removals in one trial establish
+only a batch result, not individual causality.
+
+The report is `xprobe-deletion/1` with explicit removed paths/definitions,
+`baseline_sha256`, `candidate_sha256`, and status. `baseline_failed` is
+inconclusive; `deletion_failed` is an observed execution regression;
+`output_changed` indicates semantic/output drift. A `pass` means the
+declared observer produced identical bytes, not that all consumers or
+all executions are independent. Include consumer tests, build and packaging
+checks in the observer or separate trials; a fixed-path test failure can
+be a stale test contract rather than a runtime dependency. This remains
+an explicit experiment on trusted inputs, not a sandbox or automatic
+source deletion authorization.
