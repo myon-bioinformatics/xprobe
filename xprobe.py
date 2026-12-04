@@ -18,7 +18,7 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "emoji_sequences", "emoji_identity", "emoji_name", "emoji_find", "emoji_inventory",
            "load_emoji_names", "hidden_text", "hidden_text_rules", "strip_hidden", "hidden_text_scan",
            "mojibake_text", "restore_mojibake", "mojibake_scan", "decode_text", "readable_text",
-           "python_symbols", "discover_files", "discover_python", "inspect_openxml",
+           "python_symbols", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
            "python_import_references", "discover_import_references"]
 
 
@@ -2878,6 +2878,135 @@ def _junit_cli(path, *, max_bytes, max_cases, repository, commit_sha, report_id,
 
 
 
+
+def xml_inventory(raw, *, max_bytes=1024 * 1024, max_depth=64, max_nodes=20000):
+    """Inspect UTF-8 XML 1.0 in one bounded pass, without a DOM or value report.
+
+    Counts use expanded QNames; namespace declarations are separate. Nonempty
+    contiguous text and CDATA runs are counted across parser callbacks.
+    DTDs and custom entities are rejected before their contents are processed.
+    """
+    from collections import Counter
+    from xml.parsers import expat
+
+    for name, limit in (("max_bytes", max_bytes), ("max_depth", max_depth),
+                        ("max_nodes", max_nodes)):
+        _limit(limit, name)
+    if type(raw) is not bytes or len(raw) > max_bytes:
+        raise ValueError("XML requires bytes within the size limit")
+    raw.decode("utf-8")
+    if b"\x00" in raw:
+        raise ValueError("XML requires UTF-8 without NUL bytes")
+    separator = "\x1f"
+    parser = expat.ParserCreate(namespace_separator=separator)
+    elements, attributes, kinds = Counter(), Counter(), Counter()
+    namespaces = set()
+    stack = []
+    root = None
+    nodes = mixed = 0
+    active = None
+    cdata = False
+
+    def qualified(name):
+        if separator not in name:
+            return name
+        uri, local = name.split(separator, 1)
+        return "{" + uri + "}" + local
+
+    def declaration(version, encoding, standalone):
+        if version != "1.0" or (encoding and encoding.lower() not in ("utf-8", "utf8")):
+            raise ValueError("only XML 1.0 / UTF-8 is supported")
+
+    def reject(*args):
+        raise ValueError("DTD and entity declarations are unsupported")
+
+    def count(kind):
+        nonlocal nodes
+        nodes += 1
+        if nodes > max_nodes:
+            raise ValueError("XML node limit exceeded")
+        kinds[kind] += 1
+
+    def boundary():
+        nonlocal active
+        active = None
+
+    def namespace(prefix, uri):
+        namespaces.add(("xmlns:" + prefix if prefix else "xmlns", uri or ""))
+
+    def start(name, attrs):
+        nonlocal root
+        boundary()
+        if len(stack) >= max_depth:
+            raise ValueError("XML nesting limit exceeded")
+        count("element")
+        qname = qualified(name)
+        if root is None:
+            root = qname
+        if stack:
+            stack[-1][0] = True
+        stack.append([False, False])
+        elements[qname] += 1
+        attributes.update(qualified(key) for key in attrs)
+
+    def end(name):
+        nonlocal mixed
+        boundary()
+        has_child, has_text = stack.pop()
+        mixed += has_child and has_text
+
+    def text(data):
+        nonlocal active
+        if not stack or not data:
+            return
+        kind = "cdata" if cdata else "text"
+        if active != kind:
+            count(kind)
+            active = kind
+        if data.strip():
+            stack[-1][1] = True
+
+    def begin_cdata():
+        nonlocal cdata
+        boundary()
+        cdata = True
+
+    def end_cdata():
+        nonlocal cdata
+        boundary()
+        cdata = False
+
+    def other(kind):
+        def event(*args):
+            boundary()
+            count(kind)
+        return event
+
+    parser.XmlDeclHandler = declaration
+    parser.StartDoctypeDeclHandler = reject
+    parser.EntityDeclHandler = reject
+    parser.ExternalEntityRefHandler = reject
+    parser.StartNamespaceDeclHandler = namespace
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text
+    parser.StartCdataSectionHandler = begin_cdata
+    parser.EndCdataSectionHandler = end_cdata
+    parser.CommentHandler = other("comment")
+    parser.ProcessingInstructionHandler = other("pi")
+    try:
+        parser.Parse(raw, True)
+    except expat.ExpatError as exc:
+        raise ValueError("invalid XML") from exc
+    return {"root": root, "bytes": len(raw),
+            "elements": dict(sorted(elements.items())),
+            "attributes": dict(sorted(attributes.items())),
+            "namespaces": [{"name": name, "uri": uri} for name, uri in sorted(namespaces)],
+            "text_nodes": kinds["text"], "cdata_nodes": kinds["cdata"],
+            "comments": kinds["comment"], "processing_instructions": kinds["pi"],
+            "mixed_content_elements": mixed}
+
+
 def inspect_openxml(source, *, max_members=2000, max_xml_bytes=2_000_000,
                     max_total_bytes=64_000_000):
     """Read-only, bounded OOXML ZIP structure probe; not an Office conformance check.
@@ -3041,6 +3170,7 @@ def main(argv=None):
                         help="Output format for search, configuration, environment or factor reports")
     modes.add_argument("--corpus", action="store_true", help="Show existing explained regression inputs")
     modes.add_argument("--openxml", metavar="FILE", help="Inspect a PPTX/XLSX/DOCX ZIP without extracting; 0 valid, 1 findings, 2 invalid")
+    modes.add_argument("--xml-inventory", metavar="FILE", help="Count XML structure without text or attribute values; - reads stdin")
     modes.add_argument("--junit", metavar="FILE",
                        help="Read JUnit failure identities as JSON; 0 complete, 2 invalid, 3 partial")
     parser.add_argument("--repository", help="Explicit owner/name for --junit provenance")
@@ -3080,6 +3210,20 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.text_report and args.read_text_file is None:
         parser.error("--text-report requires --read-text")
+    if args.xml_inventory is not None:
+        try:
+            _limit(args.max_bytes, "max_bytes")
+            if args.xml_inventory == "-":
+                raw = sys.stdin.buffer.read(args.max_bytes + 1)
+            else:
+                with open(args.xml_inventory, "rb") as stream:
+                    raw = stream.read(args.max_bytes + 1)
+            report = xml_inventory(raw, max_bytes=args.max_bytes)
+        except (OSError, ValueError) as error:
+            print(type(error).__name__, file=sys.stderr)
+            return 2
+        _print_cli_report(report, args.format)
+        return 0
     if args.openxml is not None:
         try:
             report = inspect_openxml(args.openxml, max_xml_bytes=args.max_bytes)

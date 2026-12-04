@@ -23,6 +23,16 @@ archives Dart/Kotlin/Swift observations and same-environment Python/Node results
 with source/run identities, original diagnostics and explicit unobserved cases.
 
 
+### Read-only XML inventory
+
+`python -S xprobe.py --xml-inventory input.xml` (or `--xml-inventory -` for stdin)
+counts expanded XML element/attribute names, namespace declarations, text/CDATA
+runs, comments, processing instructions and mixed content without reporting
+text or ordinary attribute values. The bounded stdlib `xml_inventory(bytes)`
+API uses a single Expat pass, rejects DTDs and custom entities, and does not
+build a DOM. XML 1.0/UTF-8 only; defaults cap bytes, depth and content nodes.
+Use Ironmate for XML editing, JSON projection and extracting OOXML members.
+
 ### Read-only OpenXML inspection
 
 \`xprobe.py --openxml slides.pptx\` reads a PPTX, XLSX, or DOCX archive and reports
