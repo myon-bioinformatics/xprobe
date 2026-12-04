@@ -251,9 +251,28 @@ class ReferenceMutationTests(unittest.TestCase):
         self.assertNotEqual(run(42, 3)["mutations"], run(43, 3)["mutations"])
         self.assertTrue(all(text == source or text.count("retired") == 1 for text in calls))
         report = run(42, 3)
-        self.assertTrue(report["passed"])
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["status"], "incomplete")
         self.assertFalse(report["all_candidates_selected"])
         self.assertEqual(report["selected_count"], 3)
+        self.assertEqual(report["detected"], 3)
+        self.assertEqual(report["candidate_total"], 10)
+        for count in (10, 32):
+            with self.subTest(count=count):
+                complete = run(42, count)
+                self.assertTrue(complete["passed"])
+                self.assertEqual(complete["status"], "detected")
+                self.assertTrue(complete["all_candidates_selected"])
+                self.assertEqual(complete["detected"], 10)
+
+        # A known miss remains visible even when other candidates were unselected.
+        missed = xprobe.probe_reference_mutations(
+            source, replacements=[("current", "retired")],
+            check=lambda _: True, seed=42, count=3)
+        self.assertFalse(missed["passed"])
+        self.assertEqual(missed["status"], "survived")
+        self.assertEqual(missed["survived"], 3)
+        self.assertFalse(missed["all_candidates_selected"])
 
     def test_missing_baseline_and_errors_are_not_detection(self):
         def run(check, replacements=(("current", "retired"),)):

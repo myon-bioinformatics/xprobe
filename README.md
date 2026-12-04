@@ -199,6 +199,10 @@ The same seed and count replay the selected edits; an exception is incomplete
 evidence, not a detection. The report records source and mutant hashes, rule
 index, line/column, selected and total candidates, and surviving mutants.
 An absent declared reference fails rather than silently achieving coverage.
+Even when every selected mutant is detected, unselected candidates keep
+`passed` false and the receipt `status` incomplete. A surviving mutant
+remains visible as `survived` (unless an execution error makes the receipt
+incomplete); the counts still distinguish all selected outcomes.
 
 ```python
 from xprobe import probe_reference_mutations, python_import_references
