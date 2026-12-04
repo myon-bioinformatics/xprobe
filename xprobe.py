@@ -269,6 +269,10 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     observation is evidence only for the declared observer, not proof that
     no other consumer depends on the removed code. Do not combine deletion
     with relocation or renaming; run separate trials to isolate causes.
+    The mutation plan counts actual relative-path, byte and deletion changes
+    in the prepared snapshot. A root-only relocation is not evidence of a
+    relative-path or name change. candidate_attempted distinguishes a plan
+    from an attempted candidate observation after a successful baseline.
     This is not a sandbox. Only trusted source trees/callables are supported.
     """
     import hashlib
@@ -382,10 +386,17 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
                 raise TypeError("observe must return bytes")
             return hashlib.sha256(value).hexdigest(), None
 
+    mutation_plan = {
+        "workspace_root_changed": True,
+        "relative_paths_changed": sum(name != files[name] for name in mutated),
+        "contents_changed": sum(mutated[name][0] != snapshots[name][0] for name in mutated),
+        "files_removed": len(deleted),
+    }
     baseline, error = run({name: name for name in files}, "xprobe-baseline-", snapshots)
     result = {"schema": "xprobe-relocation/1", "status": "baseline_failed",
               "files": len(files), "baseline_sha256": baseline,
-              "relocated_sha256": None, "error_type": error}
+              "relocated_sha256": None, "error_type": error,
+              "mutation_plan": mutation_plan, "candidate_attempted": False}
     if deletion:
         result["schema"] = "xprobe-deletion/1"
         del result["relocated_sha256"]
@@ -400,6 +411,7 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     if error is not None:
         return result
     candidate_layout = {name: target for name, target in files.items() if name in mutated}
+    result["candidate_attempted"] = True
     candidate, error = run(candidate_layout, "xprobe-deleted-" if deletion
                            else "xprobe-relocated 日本語 ", mutated)
     result["candidate_sha256" if deletion else "relocated_sha256"] = candidate
