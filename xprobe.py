@@ -23,17 +23,107 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "python_import_references", "discover_import_references", "duplicate_python_symbols",
            "python_call_references", "discover_call_references",
            "probe_reference_mutations", "relocation_probe", "rename_python_names",
-           "detection_metrics"]
+           "detection_metrics", "python_scope_bindings"]
 
 
 
-def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024):
+def _python_scope_table(source):
+    import symtable
+
+    return symtable.symtable(source, "<xprobe-scope>", "exec")
+
+
+def python_scope_bindings(source, *, max_bytes=32 * 1024 * 1024,
+                          max_scopes=10000, max_symbols=100000):
+    """Inspect compiler-classified lexical bindings without executing source.
+
+    Scope IDs are child-index paths for this source and interpreter only;
+    they are not persistent IDs or resolved cross-module references.
+    """
+    for name, value in (("max_bytes", max_bytes), ("max_scopes", max_scopes),
+                        ("max_symbols", max_symbols)):
+        _limit(value, name)
+    if not isinstance(source, (str, bytes)):
+        raise TypeError("source must be str or bytes")
+    if len(source.encode("utf-8") if isinstance(source, str) else source) > max_bytes:
+        raise ValueError("source exceeds max_bytes")
+    flags = ("local", "global", "declared_global", "nonlocal", "free", "parameter",
+             "imported", "assigned", "referenced", "annotated", "namespace")
+    rows, pending, total = [], [(_python_scope_table(source), "0", None)], 0
+    while pending:
+        scope, identity, parent = pending.pop()
+        symbols = sorted(scope.get_symbols(), key=lambda item: item.get_name())
+        total += len(symbols)
+        if len(rows) >= max_scopes or total > max_symbols:
+            raise ValueError("scope inventory exceeds declared bounds")
+        kind = scope.get_type()
+        rows.append({"id": identity, "parent": parent, "name": scope.get_name(),
+                     "kind": getattr(kind, "value", kind), "line": scope.get_lineno(),
+                     "symbols": [{"name": symbol.get_name(),
+                                  "flags": [flag for flag in flags
+                                            if getattr(symbol, "is_" + flag)()]}
+                                 for symbol in symbols]})
+        children = scope.get_children()
+        pending.extend((child, identity + "." + str(index), identity)
+                       for index, child in reversed(list(enumerate(children))))
+    return rows
+
+
+def _local_rename_sites(source, tree, original, names, scope):
+    """Select only ordinary local Name nodes in a unique top-level function."""
+    if not isinstance(scope, str) or not scope.isidentifier():
+        raise ValueError("scope must name one top-level function")
+    definitions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    matches = [node for node in tree.body
+               if isinstance(node, definitions) and node.name == scope]
+    tables = [child for child in _python_scope_table(source).get_children()
+              if child.get_name() == scope and child.get_type() == "function"]
+    if (len(matches) != 1 or len(tables) != 1
+            or tables[0].get_lineno() != matches[0].lineno):
+        raise ValueError("scope must name one unambiguous top-level function")
+    node, table = matches[0], tables[0]
+    if getattr(node, "type_params", ()) or table.get_children():
+        raise ValueError("scoped rename does not support nested or generic scopes")
+    nested = (*definitions, ast.ClassDef, ast.Lambda, ast.ListComp, ast.SetComp,
+              ast.DictComp, ast.GeneratorExp, ast.TypeAlias)
+    parts = [part for statement in node.body for part in ast.walk(statement)]
+    if any(isinstance(part, nested) for part in parts):
+        raise ValueError("scoped rename does not support nested or generic scopes")
+    for name in names:
+        try:
+            symbol = table.lookup(name)
+        except KeyError as exc:
+            raise ValueError("scope has no binding: " + name) from exc
+        if (not symbol.is_local() or not symbol.is_assigned() or symbol.is_parameter()
+                or symbol.is_imported() or symbol.is_global() or symbol.is_nonlocal()
+                or symbol.is_free() or symbol.is_namespace()):
+            raise ValueError("scope rename requires an ordinary assigned local: " + name)
+    for part in parts:
+        if ((isinstance(part, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar))
+             and part.name in names)
+                or (isinstance(part, ast.MatchMapping) and part.rest in names)
+                or (isinstance(part, ast.AnnAssign) and any(
+                    isinstance(child, ast.Name) and child.id in names
+                    for child in ast.walk(part.annotation)))):
+            raise ValueError("scope rename cannot rewrite this binding or annotation")
+    if "\r" in original.replace("\r\n", ""):
+        raise ValueError("scoped rename requires LF or CRLF source")
+    lines = original.split("\n")
+    # AST columns are UTF-8 byte offsets; tokenizer columns are characters.
+    return {(part.lineno, len(lines[part.lineno - 1].encode("utf-8")
+                              [:part.col_offset].decode("utf-8")))
+            for part in parts if isinstance(part, ast.Name) and part.id in names}
+
+
+def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None):
     """Rename explicit Python NAME tokens without rewriting strings or comments.
 
-    This is a lexical mutation, not a scope-aware refactoring engine. Supply
-    only unambiguous names in each file; dynamic string references deliberately
-    remain unchanged. Tokenization of f-string expressions depends on Python's
-    tokenizer version. Missing names and target collisions fail closed.
+    Without scope, this is an explicit file-wide lexical mutation. With scope,
+    select only ordinary assigned local names inside one unique top-level
+    function; parameters, nested scopes and special binders are not rewritten.
+    Dynamic strings and attributes are not renamed in scoped mode. Target
+    collisions (even outside the selected function) and unmatched AST sites
+    fail closed. This is not a general-purpose refactoring engine.
     """
     import io
     import keyword
@@ -57,9 +147,11 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024):
     if len(set(names.values())) != len(names) or set(names) & set(names.values()):
         raise ValueError("overlapping or duplicate rename targets")
 
-    ast.parse(source)
+    tree = ast.parse(source)
     encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
     original = source.decode(encoding)
+    selected = None if scope is None else _local_rename_sites(source, tree, original, names, scope)
+    found = set()
     starts = [0]
     for line in original.split("\n")[:-1]:
         starts.append(starts[-1] + len(line) + 1)
@@ -73,15 +165,21 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024):
         normalized = unicodedata.normalize("NFKC", spelling)
         if normalized in targets:
             raise ValueError("rename target already appears in source")
+        if selected is not None and token.start not in selected:
+            continue
         if normalized in names and spelling not in names:
             raise ValueError("ambiguous normalized identifier")
         if spelling in names:
+            if selected is not None:
+                found.add(token.start)
             line, start = token.start
             end_line, end = token.end
             if line != end_line:
                 raise ValueError("unexpected multiline identifier")
             edits.append((starts[line - 1] + start, starts[line - 1] + end, names[spelling]))
             counts[spelling] += 1
+    if selected is not None and found != selected:
+        raise ValueError("not all scoped AST name sites can be rewritten")
     if not all(counts.values()):
         raise ValueError("rename source identifier not found")
     if len(source) + sum((len(names[name]) - len(name)) * n for name, n in counts.items()) > max_bytes:
@@ -148,7 +246,8 @@ def _delete_python_definitions(source, names):
 
 
 def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
-                     python_renames=None, delete_files=None, python_deletions=None):
+                     python_renames=None, delete_files=None, python_deletions=None,
+                     python_rename_scopes=None):
     """Compare observations of a declared file set at two physical placements.
 
     files maps original POSIX-relative file names to relocated names.
@@ -158,7 +257,9 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     evidence of relocation failure. The caller owns process/env isolation,
     timeouts, exit-code checks and domain-specific output normalization.
     Optional python_renames maps declared original Python files to explicit
-    old -> new NAME tokens. Only the relocated snapshot is rewritten.
+    old -> new NAME tokens. Optional python_rename_scopes selects one unique
+    top-level function per listed rename file for ordinary local bindings only.
+    Only the relocated snapshot is rewritten.
     For an isolated deletion trial, use an identity layout and explicit
     delete_files (original file names) and/or python_deletions (original
     Python file -> unique top-level def/class names). The baseline includes
@@ -199,6 +300,13 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
 
     validate_layout(files)
     validate_layout(files.values())
+    if python_rename_scopes is not None:
+        if (not isinstance(python_rename_scopes, dict) or not python_rename_scopes
+                or not isinstance(python_renames, dict)
+                or any(name not in python_renames or not isinstance(scope, str)
+                       or not scope.isidentifier()
+                       for name, scope in python_rename_scopes.items())):
+            raise ValueError("python_rename_scopes must select declared rename files and functions")
     deletion = delete_files is not None or python_deletions is not None
     deleted = ()
     if deletion:
@@ -250,7 +358,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
             if name not in snapshots or not name.endswith(".py"):
                 raise ValueError("rename file must be a declared Python source")
             data, mode = snapshots[name]
-            mutated[name] = (rename_python_names(data, names, max_bytes=max_bytes), mode)
+            scope = (python_rename_scopes or {}).get(name)
+            mutated[name] = (rename_python_names(data, names, max_bytes=max_bytes, scope=scope), mode)
         if sum(len(data) for data, _ in mutated.values()) > max_bytes:
             raise ValueError("mutated files exceed max_bytes")
 
@@ -286,6 +395,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     if python_renames is not None:
         result["renamed_files"] = len(python_renames)
         result["rename_rules"] = sum(len(names) for names in python_renames.values())
+    if python_rename_scopes is not None:
+        result["rename_scopes"] = dict(sorted(python_rename_scopes.items()))
     if error is not None:
         return result
     candidate_layout = {name: target for name, target in files.items() if name in mutated}
