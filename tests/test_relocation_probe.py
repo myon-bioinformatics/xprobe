@@ -145,6 +145,37 @@ def test_name_mutation_bounds_and_encoding():
         rename_python_names(data, {"old": "long_name"}, max_bytes=len(data))
 
 
+
+@pytest.mark.parametrize("data, scope", [
+    (b"x=1\rx=2\nprint(x)\n", None),
+    (b"x=1\rx=2\rprint(x)\r", None),
+    (b"def f():\r    x=1\r    return x\r", "f"),
+])
+def test_name_mutation_rejects_bare_cr_before_observation(tmp_path, data, scope):
+    # On some Python versions a NAME after bare CR is omitted by tokenize,
+    # while ast.parse accepts both original and incompletely renamed source.
+    from xprobe import rename_python_names
+    with pytest.raises(ValueError, match="requires LF or CRLF"):
+        rename_python_names(data, {"x": "renamed"}, scope=scope)
+    original = tmp_path / "entry.py"
+    original.write_bytes(data)
+    calls = []
+    with pytest.raises(ValueError, match="requires LF or CRLF"):
+        relocation_probe(tmp_path, {"entry.py": "moved.py"},
+                         observe=lambda *args: calls.append(args) or b"unexpected",
+                         python_renames={"entry.py": {"x": "renamed"}},
+                         python_rename_scopes=None if scope is None else {"entry.py": scope})
+    assert not calls
+    assert original.read_bytes() == data
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_name_mutation_preserves_supported_newlines(newline):
+    from xprobe import rename_python_names
+    data = newline.join((b"x=1", b"x=2", b"print(x)", b""))
+    assert rename_python_names(data, {"x": "renamed"}) == data.replace(b"x", b"renamed")
+
+
 def test_relocation_renames_file_function_class_and_instance(tmp_path):
     import sys
     from scripts.xprobe_support import load_vendored

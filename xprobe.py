@@ -106,8 +106,6 @@ def _local_rename_sites(source, tree, original, names, scope):
                     isinstance(child, ast.Name) and child.id in names
                     for child in ast.walk(part.annotation)))):
             raise ValueError("scope rename cannot rewrite this binding or annotation")
-    if "\r" in original.replace("\r\n", ""):
-        raise ValueError("scoped rename requires LF or CRLF source")
     lines = original.split("\n")
     # AST columns are UTF-8 byte offsets; tokenizer columns are characters.
     return {(part.lineno, len(lines[part.lineno - 1].encode("utf-8")
@@ -123,7 +121,9 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
     function; parameters, nested scopes and special binders are not rewritten.
     Dynamic strings and attributes are not renamed in scoped mode. Target
     collisions (even outside the selected function) and unmatched AST sites
-    fail closed. This is not a general-purpose refactoring engine.
+    fail closed. Only LF and CRLF physical line endings are supported.
+    Bare CR is rejected because tokenizer and AST line handling can differ.
+    This is not a general-purpose refactoring engine.
     """
     import io
     import keyword
@@ -150,6 +150,11 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
     tree = ast.parse(source)
     encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
     original = source.decode(encoding)
+    # tokenize receives readline-delimited bytes, whereas ast.parse accepts
+    # bare CR as a physical newline. A NAME just after bare CR can be missed
+    # without making the edited source invalid. Reject before any edits.
+    if "\r" in original.replace("\r\n", ""):
+        raise ValueError("rename requires LF or CRLF source")
     selected = None if scope is None else _local_rename_sites(source, tree, original, names, scope)
     found = set()
     starts = [0]
