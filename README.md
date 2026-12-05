@@ -164,8 +164,31 @@ aggregates observed, labeled test cases. Use `flagged: true/false/null` for
 detected/not detected/inconclusive (not run, error or incomplete scan).
 Use kinds `seeded` (intentional fault), `normal` (known negative),
 `recurrence` (reintroduced retired fault) and `manual_replay` (known real
-finding replay). Each case has a unique `id`. Each mutation report is
-`{"id": "...", "report": <existing probe_reference_mutations receipt>}`.
+finding replay). Each case has a unique `id`. Bind each mutation receipt to
+the independently known source and declared plan:
+
+```python
+context = {"source": workflow_text, "replacements": [("current", "retired")],
+           "seed": 42, "count": 32}
+receipt = probe_reference_mutations(**context, check=accepts_workflow)
+result = detection_metrics(cases, mutation_reports=[
+    {"id": ".github/workflows/ci.yml", "report": receipt, "context": context},
+])
+```
+
+`context` requires `source`, `replacements`, `seed` and `count`; it may also
+declare `max_bytes` and `max_candidates`. The same bounded planner used by
+the probe reconstructs candidate counts, missing rules, exact selected trial
+order, source/mutant SHA-256 and site coordinates. Deleting rows and adjusting
+all counters cannot conceal an omitted trial. Inconsistent summary fields,
+baseline/error evidence and duplicated sites are also rejected. Verification
+does not run the detector again or modify source files.
+
+Reports without `context` still expose observed rates, but appear in
+`unbound_mutation_reports` and keep `complete` and `passed` false. This mode
+supports inspecting historical receipts without certifying their source or
+selection. Present but invalid context is an error, not report-only mode.
+
 For manual findings supply a unique id, prior_scan ("missed" only with an
 observed prior miss, otherwise "not_run"), and regression_id (positive case
 id or null). Historical manual counts are not estimates of all latent defects.
@@ -176,6 +199,12 @@ Mutation errors and unselected candidates are excluded from the conclusive
 denominator but prevent a complete pass. Manual findings remain pending until
 a linked regression actually detects them. A 100% sampled rate alone is not a
 pass, nor does it establish general semantic equivalence or zero defects.
+Context must come from the expected checkout and test definition, separately
+from the receipt being checked. Matching hashes and trial identities establish
+consistency with that plan; they do not authenticate execution or prove an
+observed verdict was truthful. Callers must also check their expected report
+inventory: a context attached to one report cannot expose an entirely omitted
+report or an undeclared fault hypothesis.
 
 ```sh
 python -S xprobe.py --detection-metrics evidence.json
