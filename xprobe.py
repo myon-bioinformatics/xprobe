@@ -8,7 +8,7 @@ import ast, codecs, errno, fnmatch, importlib, importlib.util, json, os, random,
 from pathlib import Path
 
 __version__ = "0.4.0"
-__all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
+__all__ = ["search_text", "search_files", "boundary_cases", "run_cases", "resource_probe",
            "inspect_text", "inspect_environment", "scan_config",
            "known_bad_cases", "generate_cases", "corpus_to_json",
            "corpus_from_json", "merge_cases", "cases_from_junit", "main",
@@ -1688,6 +1688,63 @@ def run_cases(function, cases):
                 result["passed"] = bool(value == case["expected"])
         results.append(result)
     return {"passed": all(r["passed"] for r in results), "results": results}
+
+
+def resource_probe(call, *, check, input_bytes, max_peak_bytes, timing_repeats=0):
+    """Measure an explicit in-process workload and check its result and peak.
+
+    Prepare inputs/caches before calling. A call must finish the work and must
+    not change tracing state; check(result) returns bool outside measurement.
+    Timings are separate untraced calls (caller controls repeatability/warmth).
+    No RSS, isolation, timeout, hard memory cap, ratio or implicit output size.
+    """
+    import time
+    import tracemalloc
+
+    if not callable(call) or not callable(check):
+        raise TypeError("call and check must be callable")
+    for name, value in (("input_bytes", input_bytes), ("max_peak_bytes", max_peak_bytes)):
+        if type(value) is not int or value < 0:
+            raise ValueError(name + " must be a nonnegative integer")
+    if type(timing_repeats) is not int or not 0 <= timing_repeats <= 100:
+        raise ValueError("timing_repeats must be an integer in 0..100")
+    if tracemalloc.is_tracing():
+        raise RuntimeError("resource_probe requires inactive tracemalloc")
+
+    def checked(result):
+        passed = check(result)
+        if type(passed) is not bool:
+            raise TypeError("check must return bool")
+        return passed
+
+    tracemalloc.start()
+    try:
+        result = call()
+        if not tracemalloc.is_tracing():
+            raise RuntimeError("workload stopped tracemalloc")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    semantic_passed = checked(result)
+    del result
+
+    wall_ns = []
+    for _ in range(timing_repeats):
+        if tracemalloc.is_tracing():
+            raise RuntimeError("timing requires inactive tracemalloc")
+        start = time.perf_counter_ns()
+        result = call()
+        elapsed = time.perf_counter_ns() - start
+        if tracemalloc.is_tracing():
+            raise RuntimeError("workload started tracemalloc during timing")
+        wall_ns.append(elapsed)
+        semantic_passed = checked(result) and semantic_passed
+        del result
+    budget_passed = peak <= max_peak_bytes
+    return {"schema": "xprobe.resource-probe/1", "input_bytes": input_bytes,
+            "tracemalloc_peak_bytes": peak, "max_peak_bytes": max_peak_bytes,
+            "wall_ns_samples": wall_ns, "semantic_passed": semantic_passed,
+            "budget_passed": budget_passed, "passed": semantic_passed and budget_passed}
 
 
 def _evidence_sequence(value):
