@@ -179,7 +179,10 @@ verify_reference_mutation_receipt(receipt, context=context)
 Context requires `source`, `replacements`, `seed` and `count`, with optional
 `max_bytes` and `max_candidates`. The canonical planner reconstructs the
 candidate inventory, selected order, source and mutant hashes, and site
-coordinates. Coordinated row omission, forged identities and inconsistent
+coordinates. The receipt's plan SHA-256 also binds all ordered replacement
+pairs, seed, requested count and effective limits, including unselected or
+missing rules and trials blocked by baseline failure. Coordinated row omission,
+forged identities and inconsistent
 baseline/error/summary fields are rejected. A valid partial run, surviving
 mutation or detector error remains a valid observation; verification does not
 turn it into success.
@@ -200,8 +203,9 @@ Keep the responsibilities with their canonical providers:
   not from the evidence under inspection.
 
 No sibling dependency is imported by the standalone xprobe module. Consumers
-can preserve the original `xprobe.reference-mutations/1` receipts with their
-independent context in their existing evidence artifacts. Matching a source
+must preserve frozen `xprobe.reference-mutations/1` receipts unchanged in their
+existing evidence artifacts. New receipts use `xprobe.reference-mutations/2`;
+verification of the new contract rejects the older, unbound plan format. Matching a source
 and plan establishes consistency; execution provenance and the truth of the
 recorded verdicts require the caller's own trusted execution boundary.
 
