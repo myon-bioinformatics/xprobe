@@ -157,6 +157,16 @@ incomplete. Computed callable aliases and variable-built paths remain outside
 this static contract. A clean scan certifies no selected references within that
 contract, not general absence of dynamic loader use.
 
+## Independent reference-mutation receipt verification
+
+`verify_reference_mutation_receipt(receipt, context=context)` verifies the
+receipt's internal consistency and its source/declared trial plan without
+calculating a rate or evaluating an aggregate policy. It returns None for
+consistent evidence, even when the detector missed a mutation or the run was
+incomplete; it raises ValueError for invalid evidence or missing context.
+Use the original receipt's observations for downstream evaluation. This
+operation never re-executes the detector and does not alter input data.
+
 ## Detector effectiveness and manual-discovery feedback
 
 `detection_metrics(cases, mutation_reports=..., manual_findings=...)`
