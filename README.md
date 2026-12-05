@@ -190,6 +190,17 @@ the metrics and preserve JSON as `xprobe_detection_metrics` and
 artifact. The first manual replay uses three fixed Aoi source excerpts (not
 an entire live checkout), and controlled seeded/normal/reintroduced cases.
 
+## Exhaustive Python AST fault catalog
+
+`python_ast_mutation_catalog(source)` enumerates comparison flips, removal of
+logical not, string-tail changes and integer-return increments in deterministic
+postorder. Module docstrings and `__main__` guard comparisons/not are excluded.
+It returns candidate kinds, indexed mutant source texts and a count of equivalent
+reparsed ASTs. Empty string mutation is explicit. Source, candidate and aggregate
+output bounds fail closed. This is generation only: it does not run tests,
+measure detection or claim semantic equivalence. Use the caller's existing
+acceptance suite and preserve its baseline and execution evidence.
+
 ## Seeded reference mutation probes
 
 `probe_reference_mutations` tests the strength of a caller-supplied acceptance

@@ -23,7 +23,8 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases",
            "python_import_references", "discover_import_references", "duplicate_python_symbols",
            "python_call_references", "discover_call_references",
            "probe_reference_mutations", "relocation_probe", "rename_python_names",
-           "detection_metrics", "python_scope_bindings", "relocation_factor_cases"]
+           "detection_metrics", "python_scope_bindings", "relocation_factor_cases",
+           "python_ast_mutation_catalog"]
 
 
 
@@ -1811,6 +1812,95 @@ def detection_metrics(cases, *, mutation_reports=(), manual_findings=()):
     return {"schema": "xprobe-detection-metrics/1", "complete": bool(complete),
             "passed": bool(passed), "metrics": metrics,
             "incomplete_mutation_reports": sorted(incomplete_reports)}
+
+
+def python_ast_mutation_catalog(source, *, max_bytes=1_000_000,
+                                max_candidates=10000, max_output_bytes=64 * 1024 * 1024):
+    """Generate bounded, exhaustive single-site AST faults without executing source.
+
+    Postorder sites: flip one comparison (==, !=, in, not in, is, is not),
+    remove logical not, change a string's final character (empty becomes X),
+    increment an integer literal return (including bool, as int). Preserve the
+    module docstring and __main__ guard comparisons/not. Other docstrings
+    remain candidates. The source is parsed once for site discovery, not once
+    per candidate. Equivalent means equal reparsed AST, not semantic equivalence.
+    Limits fail closed; callers own execution, scoring and test isolation.
+    """
+    if not isinstance(source, str):
+        raise TypeError("source must be str")
+    for name, limit in (("max_bytes", max_bytes), ("max_candidates", max_candidates),
+                        ("max_output_bytes", max_output_bytes)):
+        _limit(limit, name)
+    if len(source.encode("utf-8")) > max_bytes:
+        raise ValueError("source exceeds byte limit")
+    tree = ast.parse(source)
+    doc = tree.body[0].value if tree.body and isinstance(tree.body[0], ast.Expr) else None
+    flips = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.In: ast.NotIn,
+             ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
+    sites = []
+
+    def main_guard(node):
+        return any(isinstance(part, ast.Constant) and part.value == "__main__"
+                   for part in ast.walk(node))
+
+    def visit(node, owner=None, key=None):
+        for field, value in ast.iter_fields(node):
+            if isinstance(value, ast.AST):
+                visit(value, node, field)
+            elif isinstance(value, list):
+                for index, item in enumerate(value):
+                    if isinstance(item, ast.AST):
+                        visit(item, value, index)
+        kind, replacement = None, None
+        if (isinstance(node, ast.Compare) and len(node.ops) == 1
+                and type(node.ops[0]) in flips and not main_guard(node)):
+            kind = "compare"
+            replacement = ast.Compare(left=node.left, ops=[flips[type(node.ops[0])]()],
+                                      comparators=node.comparators)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and not main_guard(node):
+            kind, replacement = "not", node.operand
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+              and node.value != "__main__" and node is not doc):
+            kind = "constant"
+            tail = "Y" if node.value.endswith("X") else "X"
+            replacement = ast.Constant(value=node.value[:-1] + tail)
+        elif (isinstance(node, ast.Return) and isinstance(node.value, ast.Constant)
+              and isinstance(node.value.value, int)):
+            kind = "return"
+            replacement = ast.Return(value=ast.Constant(value=node.value.value + 1))
+        if kind is not None:
+            if len(sites) >= max_candidates:
+                raise ValueError("mutation candidate limit exceeded")
+            if kind != "not":
+                replacement = ast.fix_missing_locations(ast.copy_location(replacement, node))
+            sites.append((kind, owner, key, node, replacement))
+
+    def put(owner, key, value):
+        if isinstance(owner, list):
+            owner[key] = value
+        else:
+            setattr(owner, key, value)
+
+    visit(tree)
+    original = ast.dump(tree, include_attributes=False)
+    mutants, equivalent, output_bytes = [], 0, 0
+    for index, (kind, owner, key, node, replacement) in enumerate(sites):
+        put(owner, key, replacement)
+        try:
+            changed = ast.unparse(tree) + "\n"
+        finally:
+            put(owner, key, node)
+        output_bytes += len(changed.encode("utf-8"))
+        if output_bytes > max_output_bytes:
+            raise ValueError("mutation output byte limit exceeded")
+        if ast.dump(ast.parse(changed), include_attributes=False) == original:
+            equivalent += 1
+        else:
+            mutants.append({"name": f"{kind}-{index}", "kind": kind,
+                            "index": index, "source": changed})
+    return {"schema": "xprobe.python-ast-mutations/1",
+            "kinds": [site[0] for site in sites], "equivalent": equivalent,
+            "mutants": mutants}
 
 
 def probe_reference_mutations(source, *, replacements, check, seed=0, count=32,
