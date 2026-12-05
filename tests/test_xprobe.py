@@ -19,6 +19,84 @@ run_command = _cli_args.run_command
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ResourceProbeTests(unittest.TestCase):
+    def test_detects_amplification_even_when_result_matches(self):
+        payload = b"x" * 64
+        size = len(payload) * 32768
+        kwargs = dict(check=lambda result: result == size, input_bytes=len(payload),
+                      max_peak_bytes=128 * 1024, timing_repeats=2)
+        compact = xprobe.resource_probe(lambda: len(payload) * 32768, **kwargs)
+        inflated = xprobe.resource_probe(lambda: len(bytearray(len(payload) * 32768)), **kwargs)
+        self.assertTrue(compact["passed"])
+        self.assertTrue(inflated["semantic_passed"])
+        self.assertFalse(inflated["budget_passed"])
+        self.assertFalse(inflated["passed"])
+        self.assertGreaterEqual(inflated["tracemalloc_peak_bytes"], size)
+        self.assertEqual(inflated["input_bytes"], 64)
+        self.assertEqual(len(inflated["wall_ns_samples"]), 2)
+        self.assertTrue(all(type(ns) is int and ns >= 0 for ns in inflated["wall_ns_samples"]))
+
+    def test_check_runs_untraced_and_every_result_is_checked(self):
+        import tracemalloc
+        modes, checks = [], []
+
+        def call():
+            modes.append(tracemalloc.is_tracing())
+            return len(modes)
+
+        def check(result):
+            checks.append(tracemalloc.is_tracing())
+            return result != 2
+
+        report = xprobe.resource_probe(call, check=check, input_bytes=0,
+                                        max_peak_bytes=1024 * 1024, timing_repeats=2)
+        self.assertEqual(modes, [True, False, False])
+        self.assertEqual(checks, [False, False, False])
+        self.assertTrue(report["budget_passed"])
+        self.assertFalse(report["semantic_passed"])
+        self.assertFalse(report["passed"])
+
+    def test_validation_and_tracing_ownership(self):
+        import tracemalloc
+        from unittest.mock import Mock
+        call = Mock(return_value=1)
+        kwargs = dict(check=lambda result: True, input_bytes=0, max_peak_bytes=1000)
+        for bad in ({"input_bytes": True}, {"max_peak_bytes": -1},
+                    {"timing_repeats": 101}, {"timing_repeats": False}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                xprobe.resource_probe(call, **(kwargs | bad))
+        with self.assertRaises(TypeError):
+            xprobe.resource_probe(call, **(kwargs | {"check": None}))
+        call.assert_not_called()
+        tracemalloc.start()
+        try:
+            with self.assertRaises(RuntimeError):
+                xprobe.resource_probe(call, **kwargs)
+            self.assertTrue(tracemalloc.is_tracing())
+            call.assert_not_called()
+        finally:
+            tracemalloc.stop()
+
+        def fail():
+            raise LookupError("target failed")
+
+        with self.assertRaises(LookupError):
+            xprobe.resource_probe(fail, **kwargs)
+        self.assertFalse(tracemalloc.is_tracing())
+        with self.assertRaises(TypeError):
+            xprobe.resource_probe(call, **(kwargs | {"check": lambda _: 1}))
+        self.assertFalse(tracemalloc.is_tracing())
+        with self.assertRaises(RuntimeError):
+            xprobe.resource_probe(tracemalloc.stop, **kwargs)
+        self.assertFalse(tracemalloc.is_tracing())
+
+    def test_memory_only_has_no_timing_samples(self):
+        report = xprobe.resource_probe(lambda: 1, check=lambda result: result == 1,
+                                        input_bytes=0, max_peak_bytes=1024 * 1024)
+        self.assertEqual(report["wall_ns_samples"], [])
+        self.assertTrue(report["passed"])
+
+
 class SearchTests(unittest.TestCase):
     def test_literal_coordinates_and_crlf(self):
         rows = xprobe.search_text("α.a .a\r\n日本.a\n", ".a")
