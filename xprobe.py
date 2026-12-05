@@ -1761,6 +1761,23 @@ def detection_metrics(cases, *, mutation_reports=(), manual_findings=()):
                 or statuses.count("detected") != d or statuses.count("survived") != s
                 or statuses.count("error") != e):
             raise ValueError("inconsistent mutation counts")
+        # Coverage counts distinct declared rule/site trials, not merely rows.
+        # Different rules may legitimately yield the same mutant digest.
+        sites = set()
+        for mutation in rows:
+            rule, offset = mutation.get("rule"), mutation.get("offset")
+            error = mutation.get("error_type")
+            if (type(rule) is not int or rule < 0 or type(offset) is not int or offset < 0
+                    or (rule, offset) in sites):
+                raise ValueError("invalid or duplicate mutation site")
+            if ("error_type" not in mutation
+                    or (mutation["status"] == "error" and
+                        (not isinstance(error, str) or not error))
+                    or (mutation["status"] != "error" and error is not None)):
+                raise ValueError("inconsistent mutation error evidence")
+            sites.add((rule, offset))
+        if report.get("all_candidates_selected") is not (n > 0 and n == t):
+            raise ValueError("inconsistent mutation selection completeness")
         baseline = report.get("baseline")
         missing = report.get("missing_rules")
         if not isinstance(baseline, dict) or not isinstance(missing, list):

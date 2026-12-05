@@ -935,6 +935,44 @@ def test_detection_metrics_rejects_inconsistent_receipts_and_counts_unselected()
         ])
 
 
+@pytest.mark.parametrize("damage, message", [
+    ("duplicate_site", "duplicate mutation site"),
+    ("invalid_rule", "invalid or duplicate mutation site"),
+    ("invalid_offset", "invalid or duplicate mutation site"),
+    ("error_on_success", "inconsistent mutation error evidence"),
+    ("missing_error_evidence", "inconsistent mutation error evidence"),
+    ("false_complete", "inconsistent mutation selection completeness"),
+])
+def test_detection_metrics_rejects_corrupted_real_mutation_receipt(damage, message):
+    evidence = _detector_evaluation()
+    report = evidence["mutation_reports"][0]["report"]
+    original = xprobe.detection_metrics(evidence["cases"],
+                                        mutation_reports=evidence["mutation_reports"])
+    assert original["complete"] and original["passed"]
+    rows = report["mutations"]
+    assert len(rows) == 2
+    # Both rules target the same position, but are distinct valid trials.
+    assert rows[0]["offset"] == rows[1]["offset"]
+    assert rows[0]["rule"] != rows[1]["rule"]
+    if damage == "duplicate_site":
+        rows[1] = dict(rows[0])
+    elif damage == "invalid_rule":
+        rows[1]["rule"] = True
+    elif damage == "invalid_offset":
+        rows[1]["offset"] = -1
+    elif damage == "error_on_success":
+        rows[1]["error_type"] = "RuntimeError"
+    elif damage == "missing_error_evidence":
+        rows[1].pop("error_type")
+    elif damage == "false_complete":
+        report["candidate_total"] += 1
+    # All row counts still agree, but the receipt no longer establishes
+    # complete distinct observations. Do not report a detector success.
+    with pytest.raises(ValueError, match=message):
+        xprobe.detection_metrics(evidence["cases"],
+                                 mutation_reports=evidence["mutation_reports"])
+
+
 def test_scope_normalized_fingerprint_distinguishes_outer_and_comprehension_names():
     def digest(source):
         row, = xprobe.python_symbols(source, fingerprint=True, fingerprint_mode="renamed")
