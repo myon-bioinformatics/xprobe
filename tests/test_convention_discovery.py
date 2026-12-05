@@ -851,14 +851,17 @@ def _detector_evaluation():
     assert not flagged(baseline)
     cases.append({"id": "reintroduced-loader", "kind": "recurrence",
                   "flagged": flagged(baseline.replace("approved_loader", "run_path"))})
+    context = {"source": baseline,
+               "replacements": [("approved_loader", "run_path"),
+                                ("approved_loader", "runpy.run_path")],
+               "seed": 42, "count": 32}
     mutation = xprobe.probe_reference_mutations(
-        baseline, replacements=[("approved_loader", "run_path"), ("approved_loader", "runpy.run_path")],
-        check=lambda text: not flagged(text), seed=42, count=32,
-    )
+        **context, check=lambda text: not flagged(text))
     findings = [{"id": name, "prior_scan": "not_run", "regression_id": f"manual_replay-{i}"}
                 for i, name in enumerate(historical)]
     return {"schema": "xprobe-detection-evidence/1", "cases": cases,
-            "mutation_reports": [{"id": "loader-mutations", "report": mutation}],
+            "mutation_reports": [{"id": "loader-mutations", "report": mutation,
+                                  "context": context}],
             "manual_findings": findings}
 
 
@@ -903,9 +906,12 @@ def test_detection_metrics_distinguishes_misses_errors_and_incomplete_trials(tmp
     result = evaluate(2)
     assert not result["complete"]
     assert result["metrics"]["deliberate_detection"]["inconclusive"] == 1
-    mutation = evidence["mutation_reports"][0]["report"]
-    mutation.update(errors=1, detected=1)
-    mutation["mutations"][0].update(status="error", error_type="RuntimeError")
+    entry = evidence["mutation_reports"][0]
+    def broken(text):
+        if text.startswith("run_path("):
+            raise RuntimeError("detector did not produce a verdict")
+        return text == entry["context"]["source"]
+    entry["report"] = xprobe.probe_reference_mutations(**entry["context"], check=broken)
     result = evaluate(2)
     assert result["metrics"]["mutation_detection"]["errors"] == 1
     assert result["metrics"]["mutation_detection"]["inconclusive"] == 1
@@ -921,8 +927,10 @@ def test_detection_metrics_distinguishes_misses_errors_and_incomplete_trials(tmp
 
 def test_detection_metrics_rejects_inconsistent_receipts_and_counts_unselected():
     evidence = _detector_evaluation()
-    report = evidence["mutation_reports"][0]["report"]
-    report.update(candidate_total=3, all_candidates_selected=False)
+    entry = evidence["mutation_reports"][0]
+    entry["context"]["count"] = 1
+    report = entry["report"] = xprobe.probe_reference_mutations(
+        **entry["context"], check=lambda text: text == entry["context"]["source"])
     metrics = xprobe.detection_metrics(evidence["cases"], mutation_reports=evidence["mutation_reports"])
     assert not metrics["complete"]
     assert metrics["metrics"]["mutation_detection"]["unselected"] == 1
@@ -969,6 +977,179 @@ def test_detection_metrics_rejects_corrupted_real_mutation_receipt(damage, messa
     # All row counts still agree, but the receipt no longer establishes
     # complete distinct observations. Do not report a detector success.
     with pytest.raises(ValueError, match=message):
+        xprobe.detection_metrics(evidence["cases"],
+                                 mutation_reports=evidence["mutation_reports"])
+
+
+def test_detection_metrics_rejects_omitted_survivor_with_repaired_counts(tmp_path, capsys):
+    evidence = _detector_evaluation()
+    context = {"source": "current current", "replacements": [("current", "retired")],
+               "seed": 7, "count": 32}
+    report = xprobe.probe_reference_mutations(
+        **context, check=lambda text: text != "retired current")
+    entry = {"id": "live-source", "report": report, "context": context}
+    evidence["mutation_reports"] = [entry]
+    actual = xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+    assert actual["complete"] and not actual["passed"]
+    assert actual["metrics"]["mutation_detection"]["rate"] == 0.5
+
+    # All submitted counters agree after hiding the missed fault. Only the
+    # independently supplied source and plan establish the missing trial.
+    report["mutations"] = [row for row in report["mutations"] if row["status"] == "detected"]
+    report.update(candidate_total=1, selected_count=1, detected=1, survived=0,
+                  status="detected", passed=True)
+    with pytest.raises(ValueError):
+        xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+    path = tmp_path / "corrupted-evidence.json"
+    path.write_text(json.dumps(evidence), encoding="utf-8")
+    assert xprobe.main(["--detection-metrics", str(path)]) == 2
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("field,value", [
+    ("source_sha256", "0" * 64),
+    ("source_sha256", "not-a-digest"),
+    ("seed", 43),
+    ("seed", True),
+    ("status", "incomplete"),
+    ("passed", False),
+    ("passed", 1),
+])
+def test_detection_metrics_rejects_rewritten_receipt_metadata(field, value):
+    evidence = _detector_evaluation()
+    evidence["mutation_reports"][0]["report"][field] = value
+    with pytest.raises(ValueError):
+        xprobe.detection_metrics(evidence["cases"],
+                                 mutation_reports=evidence["mutation_reports"])
+
+
+@pytest.mark.parametrize("field,value", [
+    ("mutant_sha256", "0" * 64),
+    ("mutant_sha256", "not-a-digest"),
+    ("rule", 10**30),
+    ("offset", 10**30),
+    ("line", 2),
+    ("line", 0),
+    ("column", 2),
+    ("column", False),
+])
+def test_detection_metrics_rejects_forged_distinct_sites(field, value):
+    evidence = _detector_evaluation()
+    evidence["mutation_reports"][0]["report"]["mutations"][0][field] = value
+    with pytest.raises(ValueError):
+        xprobe.detection_metrics(evidence["cases"],
+                                 mutation_reports=evidence["mutation_reports"])
+
+
+@pytest.mark.parametrize("damage", ["source", "replacement", "seed", "count", "missing_count", "null"])
+def test_detection_metrics_requires_the_declared_source_and_trial_plan(damage):
+    evidence = _detector_evaluation()
+    entry = evidence["mutation_reports"][0]
+    context = entry["context"]
+    if damage == "source":
+        context["source"] += "\n# changed checkout"
+    elif damage == "replacement":
+        context["replacements"][0] = ("approved_loader", "different_retired_loader")
+    elif damage == "seed":
+        context["seed"] += 1
+    elif damage == "count":
+        context["count"] = 1
+    elif damage == "missing_count":
+        del context["count"]
+    else:
+        entry["context"] = None
+    with pytest.raises(ValueError):
+        xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+
+
+def test_detection_metrics_cannot_certify_unbound_receipts():
+    evidence = _detector_evaluation()
+    entry = evidence["mutation_reports"][0]
+    del entry["context"]
+    metrics = xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+    assert metrics["metrics"]["mutation_detection"]["rate"] == 1.0
+    assert metrics["unbound_mutation_reports"] == ["loader-mutations"]
+    assert not metrics["complete"] and not metrics["passed"]
+
+
+@pytest.mark.parametrize("damage", ["reordered", "different_sample"])
+def test_detection_metrics_reconstructs_seeded_trial_selection(damage):
+    evidence = _detector_evaluation()
+    context = {"source": "current " * 10, "replacements": [("current", "retired")],
+               "seed": 42, "count": 2}
+    check = lambda text: "retired" not in text
+    report = xprobe.probe_reference_mutations(**context, check=check)
+    entry = {"id": "sample", "report": report, "context": context}
+    actual = xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+    assert actual["metrics"]["mutation_detection"]["rate"] == 1.0
+    assert actual["metrics"]["mutation_detection"]["unselected"] == 8
+    assert not actual["complete"] and not actual["passed"]
+    if damage == "reordered":
+        report["mutations"].reverse()
+    else:
+        other = xprobe.probe_reference_mutations(**(context | {"seed": 43}), check=check)
+        assert other["mutations"] != report["mutations"]
+        # Seed and counters agree while the observed sites belong to a
+        # different reproducible sample.
+        report["mutations"] = other["mutations"]
+    with pytest.raises(ValueError):
+        xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+
+
+def test_detection_metrics_accepts_shared_mutant_hashes_without_rerunning_detector():
+    evidence = _detector_evaluation()
+    context = {"source": "先頭🙂\r\naaa\n", "replacements": [("a", "b"), ("aa", "ba")],
+               "seed": 42, "count": 32}
+    calls = []
+    def check(text):
+        calls.append(text)
+        return text == context["source"]
+    report = xprobe.probe_reference_mutations(**context, check=check)
+    assert report["candidate_total"] == 4
+    assert len({row["mutant_sha256"] for row in report["mutations"]}) == 3
+    assert {(row["line"], row["column"]) for row in report["mutations"]} == {(2, 1), (2, 2), (2, 3)}
+    assert len(calls) == 5
+    metrics = xprobe.detection_metrics(evidence["cases"], mutation_reports=[
+        {"id": "unicode-sites", "report": report, "context": context}])
+    assert metrics["complete"] and metrics["passed"]
+    assert metrics["unbound_mutation_reports"] == []
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize("mode", ["baseline_rejected", "baseline_error", "missing_reference", "some_missing"])
+def test_detection_metrics_binds_valid_receipts_without_executed_trials(mode):
+    evidence = _detector_evaluation()
+    context = {"source": "current current", "replacements": [("current", "retired")],
+               "seed": 7, "count": 32}
+    def check(text):
+        if mode == "baseline_error":
+            raise RuntimeError("no baseline verdict")
+        return mode != "baseline_rejected"
+    if mode == "missing_reference":
+        context["replacements"] = [("absent", "retired")]
+    elif mode == "some_missing":
+        context["replacements"].append(("absent", "retired"))
+    report = xprobe.probe_reference_mutations(**context, check=check)
+    metrics = xprobe.detection_metrics(evidence["cases"], mutation_reports=[
+        {"id": "no-trials", "report": report, "context": context}])
+    assert metrics["unbound_mutation_reports"] == []
+    assert metrics["incomplete_mutation_reports"] == ["no-trials"]
+    assert metrics["metrics"]["mutation_detection"]["rate"] is None
+    assert metrics["metrics"]["mutation_detection"]["selected"] == 0
+    assert not metrics["complete"] and not metrics["passed"]
+
+
+@pytest.mark.parametrize("damage", ["missing_error_type", "nonboolean_acceptance", "contradictory_error"])
+def test_detection_metrics_rejects_malformed_baseline_evidence(damage):
+    evidence = _detector_evaluation()
+    baseline = evidence["mutation_reports"][0]["report"]["baseline"]
+    if damage == "missing_error_type":
+        del baseline["error_type"]
+    elif damage == "nonboolean_acceptance":
+        baseline["accepted"] = 1
+    else:
+        baseline["error_type"] = "RuntimeError"
+    with pytest.raises(ValueError):
         xprobe.detection_metrics(evidence["cases"],
                                  mutation_reports=evidence["mutation_reports"])
 
