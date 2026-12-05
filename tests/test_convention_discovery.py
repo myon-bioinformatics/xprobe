@@ -834,7 +834,7 @@ def test_reference_mutation_receipt_records_actual_observations_in_existing_juni
     assert xprobe.verify_reference_mutation_receipt(report, context=context) is None
     record_testsuite_property("xprobe_reference_mutation_receipt", json.dumps(report, sort_keys=True))
     record_testsuite_property("xprobe_reference_mutation_context", json.dumps(context, sort_keys=True))
-    assert report["schema"] == "xprobe.reference-mutations/1"
+    assert report["schema"] == "xprobe.reference-mutations/2"
     assert report["candidate_total"] == report["selected_count"] == report["detected"] == 2
     assert report["survived"] == report["errors"] == 0
     assert report["all_candidates_selected"] and report["passed"]
@@ -933,6 +933,8 @@ def test_reference_mutation_receipt_rejects_omitted_survivor_with_repaired_count
 @pytest.mark.parametrize("field,value", [
     ("source_sha256", "0" * 64),
     ("source_sha256", "not-a-digest"),
+    ("plan_sha256", "0" * 64),
+    ("plan_sha256", "not-a-digest"),
     ("seed", 43),
     ("seed", True),
     ("status", "incomplete"),
@@ -1002,6 +1004,43 @@ def test_reference_mutation_receipt_reconstructs_seeded_trial_selection(damage):
         report["mutations"] = other["mutations"]
     with pytest.raises(ValueError):
         xprobe.verify_reference_mutation_receipt(report, context=context)
+
+
+@pytest.mark.parametrize("mode", ["unselected", "missing_reference", "baseline_rejected",
+                                 "excess_count", "limit"])
+def test_reference_mutation_receipt_binds_unobserved_plan(mode):
+    source = "from current import run\n"
+    context = {"source": source, "replacements": [("current", "retired"), ("current", "obsolete")],
+               "seed": 42, "count": 1 if mode == "unselected" else 32}
+    if mode == "missing_reference":
+        context["replacements"].append(("absent", "retired"))
+    calls = []
+
+    def check(text):
+        calls.append(text)
+        return mode != "baseline_rejected" and not xprobe.python_import_references(
+            text, names=("retired", "obsolete"))
+
+    report = xprobe.probe_reference_mutations(**context, check=check)
+    call_count = len(calls)
+    canonical = json.loads(json.dumps(context))
+    canonical.update(max_bytes=1_000_000, max_candidates=10000)
+    assert xprobe.verify_reference_mutation_receipt(report, context=canonical) is None
+    changed = {**context, "replacements": list(context["replacements"])}
+    if mode == "unselected":
+        index = 1 - report["mutations"][0]["rule"]
+        changed["replacements"][index] = ("current", "different")
+    elif mode == "missing_reference":
+        changed["replacements"][-1] = ("different_absent", "retired")
+    elif mode == "baseline_rejected":
+        changed["replacements"][0] = ("current", "different")
+    elif mode == "excess_count":
+        changed["count"] += 1
+    else:
+        changed["max_candidates"] = 10001
+    with pytest.raises(ValueError, match="declared plan digest"):
+        xprobe.verify_reference_mutation_receipt(report, context=changed)
+    assert len(calls) == call_count
 
 
 def test_reference_mutation_receipt_accepts_shared_hashes_without_rerunning_detector():
