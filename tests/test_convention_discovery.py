@@ -1154,6 +1154,49 @@ def test_detection_metrics_rejects_malformed_baseline_evidence(damage):
                                  mutation_reports=evidence["mutation_reports"])
 
 
+
+@pytest.mark.parametrize("mode", ["detected", "survived", "sample", "baseline_rejected",
+                                 "baseline_error", "missing_reference", "trial_error"])
+def test_reference_mutation_receipt_verification_is_independent_of_metrics(mode):
+    context = {"source": "current current", "replacements": [("current", "retired")],
+               "seed": 7, "count": 32}
+    if mode == "sample":
+        context["count"] = 1
+    if mode == "missing_reference":
+        context["replacements"] = [("absent", "retired")]
+    calls = []
+
+    def check(text):
+        calls.append(text)
+        if mode == "baseline_error" or (mode == "trial_error" and text != context["source"]):
+            raise RuntimeError("observed execution failure")
+        return mode != "baseline_rejected" and (mode == "survived" or text == context["source"])
+
+    report = xprobe.probe_reference_mutations(**context, check=check)
+    before = json.dumps([context, report], sort_keys=True)
+    call_count = len(calls)
+    assert xprobe.verify_reference_mutation_receipt(report, context=context) is None
+    assert len(calls) == call_count
+    assert json.dumps([context, report], sort_keys=True) == before
+    with pytest.raises(ValueError):
+        xprobe.verify_reference_mutation_receipt(report, context=None)
+    with pytest.raises(ValueError):
+        xprobe.verify_reference_mutation_receipt(report, context=context | {"seed": 8})
+
+
+def test_reference_mutation_receipt_verification_rejects_consistent_omission():
+    context = {"source": "current current", "replacements": [("current", "retired")],
+               "seed": 7, "count": 32}
+    report = xprobe.probe_reference_mutations(
+        **context, check=lambda text: text != "retired current")
+    assert xprobe.verify_reference_mutation_receipt(report, context=context) is None
+    report["mutations"] = [row for row in report["mutations"] if row["status"] == "detected"]
+    report.update(candidate_total=1, selected_count=1, detected=1, survived=0,
+                  status="detected", passed=True)
+    with pytest.raises(ValueError, match="candidate plan"):
+        xprobe.verify_reference_mutation_receipt(report, context=context)
+
+
 def test_scope_normalized_fingerprint_distinguishes_outer_and_comprehension_names():
     def digest(source):
         row, = xprobe.python_symbols(source, fingerprint=True, fingerprint_mode="renamed")
