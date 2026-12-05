@@ -31,11 +31,11 @@
     {
       "repository": "myon-bioinformatics/myon-bioinformatics",
       "ref": "main",
-      "commit": "217a8053b14740e708d31b9fed07e9a1bc9da566",
+      "commit": "bfdd07e9328697c3cd543a68891f996535b870dc",
       "source": "fleet_check.py",
       "destination": "vendor/fleet_check.py",
-      "blob_sha": "522aac0d80974581d677138e816c54632155c43b",
-      "sha256": "ebd6f9af0076a9cdd568a9bbb3cfcd641f3e854352909d9b2ab412967afc876e"
+      "blob_sha": "a951602e1d6cf055f46c7e0206358978127f7bed",
+      "sha256": "52f430773bbce4efac61f5e983e96f07677cbbf0937ea05cf7021d4de3a1d885"
     },
     {
       "repository": "myon-bioinformatics/cli_args",
