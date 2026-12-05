@@ -167,67 +167,43 @@ incomplete; it raises ValueError for invalid evidence or missing context.
 Use the original receipt's observations for downstream evaluation. This
 operation never re-executes the detector and does not alter input data.
 
-## Detector effectiveness and manual-discovery feedback
-
-`detection_metrics(cases, mutation_reports=..., manual_findings=...)`
-aggregates observed, labeled test cases. Use `flagged: true/false/null` for
-detected/not detected/inconclusive (not run, error or incomplete scan).
-Use kinds `seeded` (intentional fault), `normal` (known negative),
-`recurrence` (reintroduced retired fault) and `manual_replay` (known real
-finding replay). Each case has a unique `id`. Bind each mutation receipt to
-the independently known source and declared plan:
+The caller supplies context independently of the receipt being checked:
 
 ```python
 context = {"source": workflow_text, "replacements": [("current", "retired")],
            "seed": 42, "count": 32}
 receipt = probe_reference_mutations(**context, check=accepts_workflow)
-result = detection_metrics(cases, mutation_reports=[
-    {"id": ".github/workflows/ci.yml", "report": receipt, "context": context},
-])
+verify_reference_mutation_receipt(receipt, context=context)
 ```
 
-`context` requires `source`, `replacements`, `seed` and `count`; it may also
-declare `max_bytes` and `max_candidates`. The same bounded planner used by
-the probe reconstructs candidate counts, missing rules, exact selected trial
-order, source/mutant SHA-256 and site coordinates. Deleting rows and adjusting
-all counters cannot conceal an omitted trial. Inconsistent summary fields,
-baseline/error evidence and duplicated sites are also rejected. Verification
-does not run the detector again or modify source files.
+Context requires `source`, `replacements`, `seed` and `count`, with optional
+`max_bytes` and `max_candidates`. The canonical planner reconstructs the
+candidate inventory, selected order, source and mutant hashes, and site
+coordinates. Coordinated row omission, forged identities and inconsistent
+baseline/error/summary fields are rejected. A valid partial run, surviving
+mutation or detector error remains a valid observation; verification does not
+turn it into success.
 
-Reports without `context` still expose observed rates, but appear in
-`unbound_mutation_reports` and keep `complete` and `passed` false. This mode
-supports inspecting historical receipts without certifying their source or
-selection. Present but invalid context is an error, not report-only mode.
+Keep the responsibilities with their canonical providers:
 
-For manual findings supply a unique id, prior_scan ("missed" only with an
-observed prior miss, otherwise "not_run"), and regression_id (positive case
-id or null). Historical manual counts are not estimates of all latent defects.
+- xprobe produces observations and verifies each mutation receipt against its
+  independent source and plan. Missing context is invalid evidence.
+- [NagoyAction](https://github.com/myon-bioinformatics/NagoyAction) supplies
+  `reconcile_evidence_ids(expected_ids, observed_ids)` for an independently
+  declared campaign inventory. Missing, unexpected and duplicated receipts
+  remain explicit even when submitted row counts agree.
+- [SakAnalytics](https://github.com/myon-bioinformatics/SakAnalytics) supplies
+  `observed_proportion(numerator, denominator, total)` for numerical summaries;
+  empty denominators have no measured rate and inconclusive trials stay visible.
+- The consuming workflow owns its fault hypotheses, expected cases and verdict
+  policy. Case kinds and historical replay mappings must come from its plan,
+  not from the evidence under inspection.
 
-The output `xprobe-detection-metrics/1` includes numerators, denominators,
-rates (0..1, null when not measured), totals and inconclusive counts.
-Mutation errors and unselected candidates are excluded from the conclusive
-denominator but prevent a complete pass. Manual findings remain pending until
-a linked regression actually detects them. A 100% sampled rate alone is not a
-pass, nor does it establish general semantic equivalence or zero defects.
-Context must come from the expected checkout and test definition, separately
-from the receipt being checked. Matching hashes and trial identities establish
-consistency with that plan; they do not authenticate execution or prove an
-observed verdict was truthful. Callers must also check their expected report
-inventory: a context attached to one report cannot expose an entirely omitted
-report or an undeclared fault hypothesis.
-
-```sh
-python -S xprobe.py --detection-metrics evidence.json
-```
-
-The input object has schema `xprobe-detection-evidence/1` and arrays
-`cases`, `mutation_reports`, `manual_findings`. Exit 0 means complete and
-passing, 1 complete with failed checks or unresolved manual findings, 2
-invalid or incomplete evidence. Existing convention-discovery tests evaluate
-the metrics and preserve JSON as `xprobe_detection_metrics` and
-`xprobe_detection_evidence` testsuite properties in the existing JUnit
-artifact. The first manual replay uses three fixed Aoi source excerpts (not
-an entire live checkout), and controlled seeded/normal/reintroduced cases.
+No sibling dependency is imported by the standalone xprobe module. Consumers
+can preserve the original `xprobe.reference-mutations/1` receipts with their
+independent context in their existing evidence artifacts. Matching a source
+and plan establishes consistency; execution provenance and the truth of the
+recorded verdicts require the caller's own trusted execution boundary.
 
 ## Exhaustive Python AST fault catalog
 
