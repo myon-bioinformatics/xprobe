@@ -84,6 +84,50 @@ assert xprobe.run_cases(int, [
 inputs = xprobe.boundary_cases("text")
 ```
 
+## Resource amplification probes
+
+`resource_probe(call, *, check, input_bytes, max_peak_bytes, timing_repeats=0)`
+executes one explicit workload under `tracemalloc`, then optionally repeats the
+workload without tracing to collect raw wall-clock nanosecond samples. Every
+result must pass the caller's Boolean semantic check; a correct result does
+not excuse exceeding the peak budget. A false check or exceeded budget is
+reported separately, with `passed` true only if both pass.
+
+```python
+import xprobe
+
+payload = b"x" * 64
+receipt = xprobe.resource_probe(
+    lambda: len(payload) * 32768,
+    check=lambda value: value == 2097152,
+    input_bytes=len(payload),
+    max_peak_bytes=128 * 1024,
+    timing_repeats=3,
+)
+assert receipt["passed"], receipt
+```
+
+Prepare input, imports and cache state explicitly before calling. The callable
+must finish the measured work (including lazy consumption where relevant) and
+be repeatable if timing is requested. The callable and checker must not alter
+tracing state. The checker runs outside measurement. Measurements require
+exclusive use of process-global tracemalloc; an existing trace is rejected,
+not reset. The workload runs in this process and exceptions propagate; the
+peak is a post-call regression budget, not a hard allocation limit. It is
+Python-tracked allocation, not process RSS or native/GPU memory. Timings are
+untraced and descriptive, not pass/fail thresholds; cache warmth and
+environment must be kept comparable by the caller.
+
+The receipt carries raw integer `input_bytes`, `tracemalloc_peak_bytes`,
+`max_peak_bytes` and `wall_ns_samples`, plus semantic/budget outcomes.
+No output value or input contents are retained in the receipt. The supplied
+input size is caller evidence, not inferred by xprobe. Compute byte
+amplification using SakAnalytics'
+[`observed_density(peak_bytes, input_bytes)`](https://github.com/myon-bioinformatics/SakAnalytics/blob/750f9f5cfa3fcc357b1f1cf5b169aaf6010b1f05/sakanalytics.py)
+and keep zero-exposure undefined; do not add a second ratio implementation.
+Attach workload, revision, runtime and cache conditions in the consuming
+test's evidence. No new dependency on SakAnalytics is introduced here.
+
 ## Detect retired imports during package migrations
 
 Declare the retired names from a reviewed rename/removal diff, then scan the actual
