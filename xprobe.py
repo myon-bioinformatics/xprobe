@@ -1991,7 +1991,9 @@ def _reference_mutation_plan(source, *, replacements, seed, count,
             if len(raw) - len(current.encode("utf-8")) + len(replacement.encode("utf-8")) > max_bytes:
                 raise ValueError("mutant exceeds byte limit")
             candidates.append((index, pos))
-            pos = source.find(current, pos + len(current))
+            # Each start offset is an independent single-site hypothesis, even
+            # when its literal overlaps another candidate.
+            pos = source.find(current, pos + 1)
     random.Random(seed).shuffle(candidates)
     return raw, rules, candidates, missing
 
@@ -2037,7 +2039,8 @@ def probe_reference_mutations(source, *, replacements, check, seed=0, count=32,
     """Replay single-site literal reference mutations against a caller's check.
 
     Each (current, replacement) pair is an explicit fault hypothesis, not an
-    inferred rename. The check must return True for acceptance and False for
+    inferred rename. Overlapping occurrences are separate candidate sites.
+    The check must return True for acceptance and False for
     rejection. Exceptions are incomplete evidence, never a detected mutant.
     A fully detected sample is still incomplete if candidates were not selected.
     The original source is immutable; no checkout writes or execution by this

@@ -1105,15 +1105,15 @@ def test_detection_metrics_accepts_shared_mutant_hashes_without_rerunning_detect
         calls.append(text)
         return text == context["source"]
     report = xprobe.probe_reference_mutations(**context, check=check)
-    assert report["candidate_total"] == 4
+    assert report["candidate_total"] == 5
     assert len({row["mutant_sha256"] for row in report["mutations"]}) == 3
     assert {(row["line"], row["column"]) for row in report["mutations"]} == {(2, 1), (2, 2), (2, 3)}
-    assert len(calls) == 5
+    assert len(calls) == 6
     metrics = xprobe.detection_metrics(evidence["cases"], mutation_reports=[
         {"id": "unicode-sites", "report": report, "context": context}])
     assert metrics["complete"] and metrics["passed"]
     assert metrics["unbound_mutation_reports"] == []
-    assert len(calls) == 5
+    assert len(calls) == 6
 
 
 @pytest.mark.parametrize("mode", ["baseline_rejected", "baseline_error", "missing_reference", "some_missing"])
@@ -1268,3 +1268,40 @@ def test_ast_mutation_catalog_exact_fault_rules_and_limits():
             xprobe.python_ast_mutation_catalog('a = "X"\nb = "Y"\n', **kwargs)
     with pytest.raises(SyntaxError):
         xprobe.python_ast_mutation_catalog("def :")
+
+
+def test_overlapping_reference_sites_cannot_hide_a_survivor():
+    evidence = _detector_evaluation()
+    context = {"source": "aaa", "replacements": [("aa", "X")],
+               "seed": 7, "count": 2}
+    report = xprobe.probe_reference_mutations(
+        **context, check=lambda text: text != "Xa")
+    assert report["candidate_total"] == 2
+    assert report["selected_count"] == 2
+    assert {row["offset"]: row["status"] for row in report["mutations"]} == {
+        0: "detected", 1: "survived"}
+    assert report["status"] == "survived" and not report["passed"]
+    entry = {"id": "overlap", "report": report, "context": context}
+    metrics = xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+    assert metrics["complete"] and not metrics["passed"]
+    assert metrics["metrics"]["mutation_detection"]["rate"] == 0.5
+
+    # A non-overlapping scan would report a fully detected single site.
+    report["mutations"] = [row for row in report["mutations"] if row["offset"] == 0]
+    report.update(candidate_total=1, selected_count=1, detected=1,
+                  survived=0, status="detected", passed=True)
+    with pytest.raises(ValueError, match="candidate plan"):
+        xprobe.detection_metrics(evidence["cases"], mutation_reports=[entry])
+
+
+def test_overlapping_reference_sites_respect_sampling_and_candidate_limit():
+    context = {"source": "aaa", "replacements": [("aa", "X")],
+               "seed": 7, "count": 1}
+    check = lambda text: text == "aaa"
+    report = xprobe.probe_reference_mutations(**context, check=check)
+    assert report["candidate_total"] == 2
+    assert report["selected_count"] == 1
+    assert report["status"] == "incomplete" and not report["passed"]
+    assert report == xprobe.probe_reference_mutations(**context, check=check)
+    with pytest.raises(ValueError, match="candidate limit"):
+        xprobe.probe_reference_mutations(**context, check=check, max_candidates=1)
