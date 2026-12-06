@@ -3138,13 +3138,16 @@ _PORTABILITY_ERRORS = ("too_new", "removed", "unparsable")
 _PORTABILITY_SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".tox"}
 
 
-def _guarded_imports(tree):
-    """Import nodes the code guards: inside ``try`` blocks whose handlers catch ImportError
-    (or broader), or under ``if sys.version_info ...`` checks."""
-    guarded = set()
-    for node in ast.walk(tree):
+def _walk_import_guards(tree):
+    """Yield nodes in ast.walk order with inherited import-guard status."""
+    from collections import deque
+
+    pending = deque([(tree, False)])
+    while pending:
+        node, guarded = pending.popleft()
+        yield node, guarded
         bodies = []
-        if isinstance(node, ast.Try):
+        if not guarded and isinstance(node, ast.Try):
             names = set()
             for handler in node.handlers:
                 kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
@@ -3153,12 +3156,12 @@ def _guarded_imports(tree):
                     names.add("ImportError")
             if names & {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}:
                 bodies = node.body
-        elif isinstance(node, ast.If) and any(isinstance(n, ast.Attribute) and n.attr == "version_info"
+        elif not guarded and isinstance(node, ast.If) and any(isinstance(n, ast.Attribute) and n.attr == "version_info"
                                               for n in ast.walk(node.test)):
             bodies = node.body + node.orelse
-        for child in bodies:
-            guarded |= {id(n) for n in ast.walk(child)}
-    return guarded
+        guarded_children = {id(child) for child in bodies}
+        pending.extend((child, guarded or id(child) in guarded_children)
+                       for child in ast.iter_child_nodes(node))
 
 
 _SUBPROCESS_TEXT = {"run", "check_output", "Popen", "call", "check_call"}
@@ -3250,8 +3253,7 @@ def portability_findings(root=".", *, min_python=None, max_python=(3, 14), local
             findings.append({"path": label, "line": getattr(error, "lineno", None) or 1, "kind": "unparsable",
                              "detail": type(error).__name__})
             continue
-        guarded = _guarded_imports(tree)
-        for node in ast.walk(tree):
+        for node, guarded in _walk_import_guards(tree):
             if locale_io and (why := _locale_io(node)):
                 findings.append({"path": label, "line": node.lineno, "kind": "locale_io", "detail": why})
                 continue
@@ -3261,13 +3263,13 @@ def portability_findings(root=".", *, min_python=None, max_python=(3, 14), local
                 modules = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
             else:
                 continue
-            if id(node) in guarded:
+            if guarded:
                 continue
-            top = modules[0].split(".")[0]
-            removed = _REMOVED_IN.get(top)
-            if removed and removed <= max_python:
-                findings.append({"path": label, "line": node.lineno, "kind": "removed",
-                                 "detail": f"{top} was removed in {removed[0]}.{removed[1]}"})
+            for top in dict.fromkeys(module.split(".")[0] for module in modules):
+                removed = _REMOVED_IN.get(top)
+                if removed and removed <= max_python:
+                    findings.append({"path": label, "line": node.lineno, "kind": "removed",
+                                     "detail": f"{top} was removed in {removed[0]}.{removed[1]}"})
             for module in modules:
                 added = _ADDED_IN.get(module)
                 if added and added > min_python:

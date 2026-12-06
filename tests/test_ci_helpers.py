@@ -114,6 +114,49 @@ def test_portability_reports_imports_only_by_default(tmp_path):
     assert details[5] == "wsgiref.types is stdlib from 3.11; min_python is 3.10"
 
 
+@pytest.mark.parametrize("statement", [
+    "import os, distutils, cgi, distutils.core",
+    "import cgi, distutils.core, os, distutils",
+])
+def test_portability_checks_every_import_alias(tmp_path, statement):
+    path = tmp_path / "m.py"
+    path.write_text(statement + "\n", encoding="utf-8")
+    rows = xprobe.portability_findings(path)["findings"]
+    assert len(rows) == 2
+    assert {r["detail"] for r in rows} == {
+        "distutils was removed in 3.12", "cgi was removed in 3.13",
+    }
+
+
+def test_portability_nested_guards_visit_each_node_once(tmp_path, monkeypatch):
+    source = """try:
+    try:
+        import distutils
+    except KeyError:
+        import imp
+except ImportError:
+    import cgi
+else:
+    import asyncore
+finally:
+    import asynchat
+"""
+    path = tmp_path / "m.py"
+    path.write_text(source, encoding="utf-8")
+    expected = sum(1 for _ in xprobe.ast.walk(xprobe.ast.parse(source)))
+    original = xprobe.ast.iter_child_nodes
+    visits = []
+
+    def observe(node):
+        visits.append(node)
+        return original(node)
+
+    monkeypatch.setattr(xprobe.ast, "iter_child_nodes", observe)
+    report = xprobe.portability_findings(path)
+    assert kinds(report) == [(7, "removed"), (9, "removed"), (11, "removed")]
+    assert len(visits) == expected
+
+
 def test_portability_versions_and_locale_hints(tmp_path):
     (tmp_path / "m.py").write_text(SOURCE, encoding="utf-8")
     newer = xprobe.portability_findings(tmp_path, min_python=(3, 11), max_python=(3, 11))
