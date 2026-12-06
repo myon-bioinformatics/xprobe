@@ -588,6 +588,31 @@ def test_call_inventory_finds_shared_literal_despite_different_loader_bodies(tmp
            "matched_literals": ["p.py"]}]
 
 
+@pytest.mark.parametrize("resolve_imports,full_walks", [(False, 1), (True, 0)])
+def test_call_inventory_reuses_observation_and_skips_unrequested_arguments(monkeypatch, resolve_imports, full_walks):
+    source = ('from runpy import run_path\n'
+              'run_path(str("one.py"), nested=wrap("two.py"))\n'
+              'run_path("other.txt")\n')
+    observed = []
+    walk = xprobe.ast.walk
+
+    def observe(node):
+        observed.append(type(node).__name__)
+        return walk(node)
+
+    monkeypatch.setattr(xprobe.ast, "walk", observe)
+    name = "runpy.run_path" if resolve_imports else "run_path"
+    rows = xprobe.python_call_references(source, names=name, resolve_imports=resolve_imports)
+    assert [(row["line"], row["matched_literals"]) for row in rows] == [(2, []), (3, [])]
+    assert observed == ["Module"] * full_walks
+    observed.clear()
+    rows = xprobe.python_call_references(source, names=name, argument_patterns=("*.py",),
+                                        resolve_imports=resolve_imports)
+    assert [(row["line"], row["matched_literals"]) for row in rows] == [(2, ["one.py", "two.py"])]
+    assert observed.count("Module") == full_walks
+    assert len(observed) == full_walks + 3
+
+
 def test_call_reference_guard_rejects_reintroduced_loader_mutants():
     source = (
         'provider = approved_loader(str(ROOT / "vendor" / "provider.py"))\n'
