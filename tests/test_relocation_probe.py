@@ -166,11 +166,26 @@ def test_compiler_invalid_rename_is_configuration_error(tmp_path, data, names, s
     assert original.read_bytes() == data
 
 
-def test_compiler_invalid_rename_source_is_not_candidate_failure():
+@pytest.mark.parametrize("data", [
+    b"return 1\nold = 42\n",
+    b"def old(:\n    pass\n",
+])
+def test_compiler_invalid_rename_source_is_not_candidate_failure(tmp_path, data):
     from xprobe import rename_python_names
 
     with pytest.raises(ValueError, match="rename source does not compile"):
-        rename_python_names(b"return 1\nold = 42\n", {"old": "new"})
+        rename_python_names(data, {"old": "new"})
+    original = tmp_path / "entry.py"
+    original.write_bytes(data)
+    calls = []
+    with pytest.raises(ValueError, match="rename source does not compile"):
+        relocation_probe(
+            tmp_path, {"entry.py": "moved.py"},
+            observe=lambda *args: calls.append(args) or b"unexpected",
+            python_renames={"entry.py": {"old": "new"}},
+        )
+    assert not calls
+    assert original.read_bytes() == data
 
 
 
@@ -689,3 +704,75 @@ def test_relocation_factor_plan_rejects_invalid_declarations(ids, options):
     with pytest.raises(ValueError):
         relocation_factor_cases(ids, **options)
 
+@pytest.mark.parametrize("stale_key", [False, True])
+def test_environment_key_factor_with_real_process_and_path(tmp_path, stale_key):
+    import os
+    import sys
+    from hashlib import sha256
+    from xprobe import relocation_factor_cases
+    from scripts.xprobe_support import load_vendored
+
+    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    old_key, new_key = "XPROBE_ENV_ORIGINAL", "XPROBE_ENV_MUTATED"
+    # The argument is the explicit contract. A literal old key is an
+    # injected violation, not a change to the caller's public arguments.
+    access = repr(old_key) if stale_key else "sys.argv[1]"
+    data = (
+        "import os, sys\n"
+        "try:\n"
+        f"    value = os.environ[{access}]\n"
+        "except KeyError:\n"
+        "    sys.exit(73)\n"
+        "print(value)\n"
+    ).encode("ascii")
+    original = tmp_path / "entry.py"
+    original.write_bytes(data)
+    plan = relocation_factor_cases(["environment", "path"], seed=42,
+                                   max_order=2, combination_count=1)
+    assert plan["candidate_total"] == plan["selected_count"] == 3
+    assert plan["all_candidates_selected"]
+    for case in plan["cases"]:
+        factors = case["factors"]
+        calls = []
+        roots = []
+
+        def observe(workspace, placements):
+            candidate = bool(roots)
+            roots.append(workspace)
+            key = new_key if candidate and "environment" in factors else old_key
+            env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
+            env.update({k: str(workspace) for k in ("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
+            env[key] = "payload"
+            env = cli.build_env(env, inherit=False)
+            assert (old_key in env, new_key in env) == (key == old_key, key == new_key)
+            result = cli.run_command_bytes(
+                cli.Command((sys.executable, "-E", "-s", "-S", "-B",
+                             str(placements["entry.py"]), key)),
+                cwd=workspace, env=env, stdin=b"", timeout=10,
+                max_output_bytes=4096, allowed_codes=(0, 73),
+            )
+            calls.append((key, result.returncode, result.stdout, result.stderr))
+            if result.returncode == 73:
+                raise KeyError(key)
+            return result.stdout
+
+        destination = "moved/entry.py" if "path" in factors else "entry.py"
+        report = relocation_probe(tmp_path, {"entry.py": destination}, observe=observe)
+        # An expected exit code, not just any execution error, identifies
+        # the injected stale-key failure. Output newline follows the OS.
+        baseline = calls[0][2]
+        assert baseline in (b"payload\n", b"payload\r\n")
+        assert calls[0] == (old_key, 0, baseline, b"")
+        assert report["baseline_sha256"] == sha256(baseline).hexdigest()
+        assert len(calls) == 2 and report["candidate_attempted"]
+        candidate_key = new_key if "environment" in factors else old_key
+        broken = stale_key and "environment" in factors
+        assert calls[1] == (candidate_key, 73 if broken else 0,
+                            b"" if broken else baseline, b"")
+        assert report["status"] == ("relocated_failed" if broken else "pass"), report
+        assert report["error_type"] == ("KeyError" if broken else None)
+        assert report["mutation_plan"]["relative_paths_changed"] == int("path" in factors)
+        assert report["mutation_plan"]["contents_changed"] == 0
+        assert original.read_bytes() == data
+        assert all(not root.exists() for root in roots)
+    assert not (tmp_path / "moved").exists()

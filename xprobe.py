@@ -150,8 +150,8 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
     if len(set(names.values())) != len(names) or set(names) & set(names.values()):
         raise ValueError("overlapping or duplicate rename targets")
 
-    tree = ast.parse(source)
     try:
+        tree = ast.parse(source)
         compile(tree, "<xprobe-rename-source>", "exec", dont_inherit=True)
     except SyntaxError as exc:
         raise ValueError("rename source does not compile") from exc
