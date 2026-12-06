@@ -8,7 +8,7 @@ import ast, codecs, fnmatch, importlib, importlib.util, json, os, random, re, st
 from pathlib import Path
 
 __version__ = "0.4.0"
-__all__ = ["search_text", "search_files", "boundary_cases", "run_cases", "resource_probe",
+__all__ = ["search_text", "search_files", "boundary_cases", "run_cases", "timed_call", "resource_probe",
            "inspect_text", "inspect_environment", "scan_config",
            "known_bad_cases", "generate_cases", "corpus_to_json",
            "corpus_from_json", "merge_cases", "cases_from_junit", "main",
@@ -1724,6 +1724,24 @@ def run_cases(function, cases):
     return {"passed": all(r["passed"] for r in results), "results": results}
 
 
+def timed_call(call):
+    """Return (result, elapsed_ns) for exactly one untraced synchronous call.
+
+    The caller supplies the workload, order, validation and missingness policy.
+    Exceptions propagate; there is no retry, allocation trace or aggregation.
+    """
+    import time, tracemalloc
+
+    if tracemalloc.is_tracing():
+        raise RuntimeError("timing requires inactive tracemalloc")
+    start = time.perf_counter_ns()
+    result = call()
+    elapsed = time.perf_counter_ns() - start
+    if tracemalloc.is_tracing():
+        raise RuntimeError("workload started tracemalloc during timing")
+    return result, elapsed
+
+
 def resource_probe(call, *, check, input_bytes, max_peak_bytes, timing_repeats=0):
     """Measure an explicit in-process workload and check its result and peak.
 
@@ -1732,7 +1750,6 @@ def resource_probe(call, *, check, input_bytes, max_peak_bytes, timing_repeats=0
     Timings are separate untraced calls (caller controls repeatability/warmth).
     No RSS, isolation, timeout, hard memory cap, ratio or implicit output size.
     """
-    import time
     import tracemalloc
 
     if not callable(call) or not callable(check):
@@ -1764,13 +1781,7 @@ def resource_probe(call, *, check, input_bytes, max_peak_bytes, timing_repeats=0
 
     wall_ns = []
     for _ in range(timing_repeats):
-        if tracemalloc.is_tracing():
-            raise RuntimeError("timing requires inactive tracemalloc")
-        start = time.perf_counter_ns()
-        result = call()
-        elapsed = time.perf_counter_ns() - start
-        if tracemalloc.is_tracing():
-            raise RuntimeError("workload started tracemalloc during timing")
+        result, elapsed = timed_call(call)
         wall_ns.append(elapsed)
         semantic_passed = checked(result) and semantic_passed
         del result
