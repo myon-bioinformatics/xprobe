@@ -121,6 +121,26 @@ def test_case_alias_directories_are_not_two_portable_placements(tmp_path, layout
     assert original.read_bytes() == b"payload"
 
 
+@pytest.mark.parametrize("targets, message", [
+    (("out/\u304c.py", "out/\u304b\u3099.py"), "duplicate file placement"),
+    (("\u304c/tool.py", "\u304b\u3099/other.py"), "ambiguous directory spelling"),
+    (("\u304c", "\u304b\u3099/other.py"), "file placement conflicts with a directory"),
+])
+@pytest.mark.parametrize("at_source", [False, True])
+def test_unicode_normalization_aliases_fail_before_observation(tmp_path, targets, message, at_source):
+    original = source(tmp_path)
+    other = tmp_path / "other.py"
+    other.write_bytes(b"other")
+    paths = ("scripts/tool.py", "other.py")
+    layout = dict(zip(targets, paths) if at_source else zip(paths, targets))
+    calls = []
+    with pytest.raises(ValueError, match=message):
+        relocation_probe(tmp_path, layout, observe=lambda *args: calls.append(args) or b"")
+    assert not calls
+    assert original.read_bytes() == b"payload"
+    assert other.read_bytes() == b"other"
+
+
 def test_consistent_shared_directory_and_unicode_names_are_portable(tmp_path):
     source(tmp_path)
     (tmp_path / "other.py").write_bytes(b"other")

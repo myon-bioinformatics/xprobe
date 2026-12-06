@@ -369,7 +369,10 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
         directories = {}
         for name in names:
             spelling = parts(name)
-            key = tuple(part.casefold() for part in spelling)
+            # Canonical equivalents can alias even on case-sensitive APFS.
+            # Keep the caller's spelling in paths; normalize only for comparison.
+            key = tuple(unicodedata.normalize("NFD", unicodedata.normalize("NFD", part).casefold())
+                        for part in spelling)
             if key in seen:
                 raise ValueError("duplicate file placement")
             seen.add(key)
