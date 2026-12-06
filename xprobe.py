@@ -219,6 +219,8 @@ def _delete_python_definitions(source, names):
 
     Preserve physical line endings for diagnostic locations. Reject any edit
     that changes the remaining Python AST, including detached decorators.
+    Both source and candidate must compile before observations, even if the
+    caller's observer would not import the edited file.
     This is not scope-aware dead-code analysis.
     """
     import io
@@ -230,7 +232,11 @@ def _delete_python_definitions(source, names):
             or len(set(names)) != len(names)):
         raise ValueError("expected unique explicit Python definition names")
     try:
+        compile(source, "<xprobe-deletion-source>", "exec", dont_inherit=True)
         tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise ValueError("deletion source does not compile") from exc
+    try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
         lines = list(io.StringIO(source.decode(encoding), newline=""))
         removed = []
@@ -257,9 +263,10 @@ def _delete_python_definitions(source, names):
                               type_ignores=tree.type_ignores)
         if ast.dump(ast.parse(candidate)) != ast.dump(expected):
             raise ValueError("deletion changes unrelated Python statements")
+        compile(candidate, "<xprobe-deletion-candidate>", "exec", dont_inherit=True)
         return candidate
     except SyntaxError as exc:
-        raise ValueError("invalid Python definition deletion") from exc
+        raise ValueError("deletion candidate does not compile") from exc
 
 
 def relocation_factor_cases(factor_ids, *, seed=0, combination_count=32, max_order=2):
