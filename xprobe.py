@@ -124,6 +124,8 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
     collisions (even outside the selected function) and unmatched AST sites
     fail closed. Only LF and CRLF physical line endings are supported.
     Bare CR is rejected because tokenizer and AST line handling can differ.
+    Both the source and candidate must compile without execution; invalid
+    rename configurations are rejected before any relocation observation.
     This is not a general-purpose refactoring engine.
     """
     import io
@@ -149,6 +151,10 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
         raise ValueError("overlapping or duplicate rename targets")
 
     tree = ast.parse(source)
+    try:
+        compile(tree, "<xprobe-rename-source>", "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        raise ValueError("rename source does not compile") from exc
     encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
     original = source.decode(encoding)
     # tokenize receives readline-delimited bytes, whereas ast.parse accepts
@@ -199,7 +205,12 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
     result = "".join(pieces).encode(encoding)
     if len(result) > max_bytes:
         raise ValueError("mutated source exceeds max_bytes")
-    ast.parse(result)
+    # AST parsing alone accepts some compiler-invalid names (e.g. an
+    # assignment to __debug__) and unknown __future__ features.
+    try:
+        compile(result, "<xprobe-rename-candidate>", "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        raise ValueError("rename candidate does not compile") from exc
     return result
 
 
