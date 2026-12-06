@@ -132,6 +132,48 @@ def test_bad_name_mutation(names):
         rename_python_names(b"old = second = 1\n", names)
 
 
+
+@pytest.mark.parametrize("data, names, scope", [
+    (b"def f():\n    old = 42\n    return old\n", {"old": "__debug__"}, None),
+    (b"def f():\n    old = 42\n    return old\n", {"old": "__debug__"}, "f"),
+    (b"from __future__ import annotations\n", {"annotations": "probe_feature"}, None),
+])
+def test_compiler_invalid_rename_is_configuration_error(tmp_path, data, names, scope):
+    from xprobe import rename_python_names
+
+    # AST validation differs across Python versions (notably __future__
+    # imports). The executable-code contract is compiler rejection, not
+    # whether ast.parse accepts the candidate on a particular interpreter.
+    old, new = next(iter(names.items()))
+    candidate = data.replace(old.encode(), new.encode())
+    compile(data, "source.py", "exec", dont_inherit=True)
+    with pytest.raises(SyntaxError):
+        compile(candidate, "candidate.py", "exec", dont_inherit=True)
+    with pytest.raises(ValueError, match="rename candidate does not compile"):
+        rename_python_names(data, names, scope=scope)
+
+    original = tmp_path / "entry.py"
+    original.write_bytes(data)
+    calls = []
+    with pytest.raises(ValueError, match="rename candidate does not compile"):
+        relocation_probe(
+            tmp_path, {"entry.py": "moved.py"},
+            observe=lambda *args: calls.append(args) or b"unexpected",
+            python_renames={"entry.py": names},
+            python_rename_scopes=None if scope is None else {"entry.py": scope},
+        )
+    assert not calls
+    assert original.read_bytes() == data
+
+
+def test_compiler_invalid_rename_source_is_not_candidate_failure():
+    from xprobe import rename_python_names
+
+    with pytest.raises(ValueError, match="rename source does not compile"):
+        rename_python_names(b"return 1\nold = 42\n", {"old": "new"})
+
+
+
 def test_name_mutation_bounds_and_encoding():
     from xprobe import rename_python_names
 
