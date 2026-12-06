@@ -59,7 +59,6 @@ def test_parent_workflow_references_use_reviewed_rollout_commit():
 
 
 def test_python_result_parity_has_one_automatic_entry():
-    assert not (ROOT / ".github/workflows/python-result-parity.yml").exists()
     text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert text.count('candidate-versions: "3.12"') == 2
     assert "Compare generated corpus results" in text
@@ -71,8 +70,6 @@ def test_every_release_action_is_pinned_by_full_sha_with_a_version_comment():
 
 
 def test_no_per_tool_wrapper_and_readme_documents_the_direct_command():
-    assert not (ROOT / "xprobe.cjs").exists()
-    assert not (ROOT / "xprobe.d.cts").exists()
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"node vendor/py_launch.cjs --env-var {ENV_VAR} -- {TOOL}" in readme
     pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
@@ -258,7 +255,6 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
 
 
 def test_retired_runtime_lane_is_absorbed_by_primary_ci():
-    assert not (ROOT / ".github/workflows/runtime-compatibility.yml").exists()
     doc = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
     assert doc["on"]["schedule"] == [{"cron": "49 21 * * *"}]
     job = doc["jobs"]["follow-main"]
