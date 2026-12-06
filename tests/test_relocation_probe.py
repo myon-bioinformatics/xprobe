@@ -89,6 +89,49 @@ def test_invalid_manifest(tmp_path, files):
         relocation_probe(tmp_path, files, observe=lambda *_: b"")
 
 
+@pytest.mark.parametrize("bad", [
+    "out/target.", "out/target ", "out./target", "out /target",
+    "out/NUL.txt", "aux/source.py", "COM1.py", "lpt².log", "CONIN$",
+    "out/CON .txt", "out/a?b", "out/a|b", 'out/a"b',
+    "out/a<b", "out/a>b", "out/a*b", "out/a\x01b",
+])
+@pytest.mark.parametrize("at_source", [False, True])
+def test_nonportable_paths_fail_before_observation(tmp_path, bad, at_source):
+    original = source(tmp_path)
+    calls = []
+    layout = {bad: "moved.py"} if at_source else {"scripts/tool.py": bad}
+    with pytest.raises(ValueError, match="nonportable file placement"):
+        relocation_probe(tmp_path, layout, observe=lambda *args: calls.append(args) or b"")
+    assert not calls
+    assert original.read_bytes() == b"payload"
+
+
+@pytest.mark.parametrize("layout", [
+    {"scripts/tool.py": "A/tool.py", "other.py": "a/other.py"},
+    {"scripts/tool.py": "a/Sub/tool.py", "other.py": "a/sub/other.py"},
+    {"A/tool.py": "out/tool.py", "a/other.py": "out/other.py"},
+])
+def test_case_alias_directories_are_not_two_portable_placements(tmp_path, layout):
+    original = source(tmp_path)
+    (tmp_path / "other.py").write_bytes(b"other")
+    calls = []
+    with pytest.raises(ValueError, match="ambiguous directory spelling"):
+        relocation_probe(tmp_path, layout, observe=lambda *args: calls.append(args) or b"")
+    assert not calls
+    assert original.read_bytes() == b"payload"
+
+
+def test_consistent_shared_directory_and_unicode_names_are_portable(tmp_path):
+    source(tmp_path)
+    (tmp_path / "other.py").write_bytes(b"other")
+    layout = {"scripts/tool.py": "日本語/with space.py", "other.py": "日本語/other.py"}
+    report = relocation_probe(tmp_path, layout, observe=lambda _, paths: b"".join(
+        paths[name].read_bytes() for name in layout))
+    assert report["status"] == "pass"
+    assert report["candidate_attempted"] is True
+    assert report["mutation_plan"]["relative_paths_changed"] == 2
+
+
 def test_byte_limit_and_non_directory_root(tmp_path):
     original = source(tmp_path)
     files = {"scripts/tool.py": "tool.py"}

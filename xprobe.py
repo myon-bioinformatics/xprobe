@@ -308,7 +308,10 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
                      python_rename_scopes=None):
     """Compare observations of a declared file set at two physical placements.
 
-    files maps original POSIX-relative file names to relocated names.
+    files maps original portable POSIX-relative file names to relocated names.
+    Windows device names, invalid characters, trailing dot/space components,
+    and inconsistent case spellings of shared directories are rejected on
+    every host before either observation.
     observe(workspace, placements) receives a fresh temporary directory and
     original-name -> absolute staged Path mapping; return comparable bytes.
     A raised Exception denotes a failed execution. A baseline failure is not
@@ -342,22 +345,39 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     if not callable(observe):
         raise TypeError("observe must be callable")
 
+    # A portable subset of POSIX-relative paths: Win32 device names and
+    # trailing dot/space aliases are not ordinary filesystem destinations.
+    devices = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+        prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+    }
+
     def parts(name):
-        if not isinstance(name, str) or "\\" in name or ":" in name or "\x00" in name:
+        if not isinstance(name, str):
             raise ValueError("expected POSIX-relative file name")
         result = tuple(name.split("/"))
         if any(part in ("", ".", "..") for part in result):
             raise ValueError("expected POSIX-relative file name")
+        for part in result:
+            if (part.endswith((".", " "))
+                    or any(ord(char) < 32 or char in '<>:"\\|?*' for char in part)
+                    or part.partition(".")[0].rstrip(" ").upper() in devices):
+                raise ValueError("nonportable file placement")
         return result
 
     def validate_layout(names):
         seen = set()
+        directories = {}
         for name in names:
-            key = tuple(part.casefold() for part in parts(name))
+            spelling = parts(name)
+            key = tuple(part.casefold() for part in spelling)
             if key in seen:
                 raise ValueError("duplicate file placement")
             seen.add(key)
-        if any(key[:i] in seen for key in seen for i in range(1, len(key))):
+            for i in range(1, len(key)):
+                prefix = key[:i]
+                if directories.setdefault(prefix, spelling[:i]) != spelling[:i]:
+                    raise ValueError("ambiguous directory spelling")
+        if seen & directories.keys():
             raise ValueError("file placement conflicts with a directory")
 
     validate_layout(files)
