@@ -219,6 +219,53 @@ def test_case_patterns_duplicates_and_source_encodings():
     assert xprobe.python_symbols("def work(): pass", pattern="missing*") == []
 
 
+def test_definition_collisions_detect_same_scope_without_conflating_distinct_bodies(monkeypatch):
+    source = """def _judge(observed, concept, rule): pass
+def _judge(args): pass
+class First:
+    def work(self): pass
+    async def work(self): pass
+class First:
+    def work(self): pass
+class Other:
+    def work(self): pass
+if choose:
+    def fallback(): pass
+else:
+    def fallback(): pass
+class Property:
+    @property
+    def value(self): pass
+    @value.setter
+    def value(self, item): pass
+"""
+    parse = xprobe.ast.parse
+    observations = []
+
+    def observe(*args, **kwargs):
+        observations.append(args[0])
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(xprobe.ast, "parse", observe)
+    found = xprobe.python_definition_collisions(source)
+    assert observations == [source]
+    assert [(r["qualname"], r["scope_line"], r["direct_undecorated"],
+             [d["line"] for d in r["definitions"]]) for r in found] == [
+        ("First", 0, True, [3, 6]),
+        ("_judge", 0, True, [1, 2]),
+        ("fallback", 0, False, [11, 13]),
+        ("First.work", 3, True, [4, 5]),
+        ("Property.value", 14, False, [16, 18]),
+    ]
+    assert not xprobe.python_definition_collisions("def a(): pass\ndef b(): pass")
+    assert not xprobe.python_definition_collisions(source, pattern="Other.*")
+    assert xprobe.python_definition_collisions(source, pattern="_judge")[0]["definitions"][0]["kind"] == "function"
+    with pytest.raises(SyntaxError):
+        xprobe.python_definition_collisions("def broken(")
+    with pytest.raises(TypeError):
+        xprobe.python_symbols(source, binding_context=1)
+
+
 @pytest.mark.parametrize("source,options,error", [
     (None, {}, TypeError), ([], {}, TypeError),
     ("", {"pattern": None}, TypeError), ("", {"pattern": ""}, ValueError),
