@@ -426,6 +426,26 @@ def test_delete_definitions_preserves_encoding_and_unrelated_ast(tmp_path):
                        + b"\r\n" * 6 + b"def keep(): return '\xe9'\r\n")
 
 
+@pytest.mark.parametrize("data", [
+    b"def old():\n    nonlocal missing\n",
+    b"def old(): pass\nreturn 1\n",
+    b"def old(a, a): pass\n",
+    b"def old():\n    break\n",
+])
+def test_compiler_invalid_definition_deletion_is_not_a_pass(tmp_path, data):
+    path = tmp_path / "provider.py"
+    path.write_bytes(data)
+    with pytest.raises(SyntaxError):
+        compile(data, "provider.py", "exec", dont_inherit=True)
+    calls = []
+    with pytest.raises(ValueError, match="deletion source does not compile"):
+        relocation_probe(tmp_path, {"provider.py": "provider.py"},
+                         observe=lambda *_: calls.append(True) or b"unrelated output",
+                         python_deletions={"provider.py": ["old"]})
+    assert not calls
+    assert path.read_bytes() == data
+
+
 def test_definition_deletion_exposes_hidden_reference_and_output_change(tmp_path):
     provider = tmp_path / "provider.py"
     provider.write_text("def old(): return 42\ndef keep(): return 7\n")
