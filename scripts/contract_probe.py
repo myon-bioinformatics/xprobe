@@ -5,7 +5,8 @@ and write one JSON value to stdout. No shell, SDK, browser or target discovery.
 This executes trusted local commands; it is not a sandbox or process-tree killer.
 """
 import argparse, hashlib, json, math, os, shutil, subprocess, sys, xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor; from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # xprobe.py lives at the repository root
 from xprobe import run_cases  # noqa: E402

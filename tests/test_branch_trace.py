@@ -1,6 +1,5 @@
 """Branch-trace provider contracts: actual CPython opcodes and CLI receipts."""
-import dis
-import subprocess
+import dis, subprocess
 from pathlib import Path
 
 from scripts.branch_trace import BranchTrace, read_trace, static_arcs, trace_command

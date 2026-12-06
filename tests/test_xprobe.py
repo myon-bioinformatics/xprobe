@@ -3,7 +3,8 @@
 Search, probes, copy-one-file import and text reading, with no pytest or other site-packages.
 """
 import ast, json, re, shutil, sys, tempfile, unittest
-from pathlib import Path; from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import patch
 
 import xprobe
 

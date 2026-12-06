@@ -1,6 +1,7 @@
 """scripts/contract_probe.py: explicit JSON I/O contracts run against command adapters, receipts and JUnit."""
 import json, subprocess, sys, threading, xml.etree.ElementTree as ET
-from pathlib import Path; from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 

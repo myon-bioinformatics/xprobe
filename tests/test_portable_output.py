@@ -1,6 +1,5 @@
 """scripts/portable_output.py: bounded line selection and receipts for process runner output."""
-import re
-import unittest
+import re, unittest
 
 from scripts.xprobe_support import load_vendored
 

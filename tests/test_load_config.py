@@ -5,7 +5,8 @@ Also covers canonical launcher integration and the copied-file dependency bounda
 from __future__ import annotations
 
 import ast, datetime, json, os, re, shutil, subprocess, sys, threading
-from pathlib import Path; from typing import NamedTuple, Union
+from pathlib import Path
+from typing import NamedTuple, Union
 
 import pytest
 

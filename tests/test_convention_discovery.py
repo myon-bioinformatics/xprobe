@@ -1,7 +1,6 @@
 """Convention-driven discovery: discover_files / discover_python with caller-injected conventions, and the
 in-memory python_symbols they share, checked against real unittest name collection."""
-import sys
-import json, unittest
+import json, sys, unittest
 from pathlib import Path
 
 import pytest
