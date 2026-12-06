@@ -571,7 +571,8 @@ signed 64-bit integers. No Node process or JavaScript parser is needed.
 only strings, lists and dicts like PyYAML's `BaseLoader` (so `on:` stays `"on"`),
 `schema="core"` types scalars by YAML 1.2 (`yes` stays a string). The YAML package
 resolves through `NODE_PATH` or the current directory (`npm i --no-save js-yaml`);
-without them a `RuntimeError` says what is missing. Text goes through stdin to a fixed
+without them a `RuntimeError` says what is missing; a missing or older Node raises the
+launcher's `NodeNotFoundError`, a timeout its `LaunchError`. Text goes through stdin to a fixed
 script; nothing in the input is evaluated.
 
 `xprobe.py` remains one file. Only YAML loading needs Node 26+.

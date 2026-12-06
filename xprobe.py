@@ -4,7 +4,7 @@ Importing this module performs no I/O. Probes execute only caller-supplied
 callables, and are not a sandbox or a timeout mechanism.
 """
 
-import ast, codecs, errno, fnmatch, importlib, importlib.util, json, os, random, re, stat, unicodedata, xml.etree.ElementTree as ET
+import ast, codecs, fnmatch, importlib, importlib.util, json, os, random, re, stat, unicodedata, xml.etree.ElementTree as ET
 from pathlib import Path
 
 __version__ = "0.4.0"
@@ -2874,98 +2874,28 @@ def _decode_node_process_bytes(data):
     return data.decode("utf-8", errors="replace")
 
 
-def _node_backend_error(exc, package, node):
-    """Map vendored ``NodeNotFoundError`` to legacy ``load_*`` exception types."""
-    message = str(exc)
-    if node is not None and "node executable not found: " in message:
-        path = os.fspath(node)
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path) from exc
-    # The shared launcher collapses rejected PATH candidates into not-found.
-    # Probe that same candidate explicitly to retain the useful version error.
-    if node is None and "node executable not found" in message:
-        import shutil
-        discovered = shutil.which("node")
-        if discovered:
-            launcher = _njs_launch_module()
-            try:
-                launcher.resolve_node(node=discovered, env_var=None)
-            except launcher.NodeNotFoundError as probe_exc:
-                message = str(probe_exc)
-    version = re.search(r"must be \d+ or newer \(found (\d+)\)", message)
-    if version is not None:
-        raise RuntimeError(
-            f"needs Node 26+ with {package} (npm i --no-save {package}); "
-            f"found Node {version.group(1)}"
-        ) from exc
-    raise RuntimeError(
-        f"needs Node 26+ with {package} (npm i --no-save {package}); node not found"
-    ) from exc
-
-
-def _map_njs_launch_error(exc, command, timeout):
-    """Map vendored ``LaunchError`` to legacy ``load_*`` subprocess shapes."""
-    import subprocess
-
-    if exc.code == "ELAUNCHSTDINCLOSED":
-        status = exc.status if exc.status is not None else -1
-        return subprocess.CompletedProcess(command, status, exc.stdout, exc.stderr)
-    if exc.code == "ELAUNCHFAILURE" and "timed out" in str(exc):
-        raise subprocess.TimeoutExpired(
-            cmd=command,
-            timeout=timeout,
-            output=exc.stdout,
-            stderr=exc.stderr,
-        ) from exc
-    raise exc
-
-
-def _xprobe_node_run(target, *args, timeout=30, **kwargs):
-    njs_launch = _njs_launch_module()
-    run_kwargs = dict(kwargs)
-    node = run_kwargs.pop("node", None)
-    env_var = run_kwargs.pop("env_var", None)
-    run_kwargs.pop("probe", None)
-    executable = njs_launch.resolve_node(node=node, env_var=env_var)
-    command = njs_launch.node_command(
-        target, *args, node=executable, probe=False, env_var=env_var
-    )
-    try:
-        return njs_launch.run(
-            target,
-            *args,
-            timeout=timeout,
-            node=executable,
-            probe=False,
-            env_var=env_var,
-            **run_kwargs,
-        )
-    except njs_launch.LaunchError as exc:
-        return _map_njs_launch_error(exc, command, timeout)
-
-
 def _node_load(kind, text, node, timeout):
     if not isinstance(text, str):
         raise TypeError("text must be a string")
     if kind not in ("yaml-failsafe", "yaml-core"):
         raise ValueError("unknown YAML reader")
-    package = "js-yaml"
     njs_launch = _njs_launch_module()
     try:
-        done = _xprobe_node_run(
-            "-e", _NODE_LOADER, kind, input=text, node=node, timeout=timeout, check=False
-        )
-    except njs_launch.NodeNotFoundError as exc:
-        _node_backend_error(exc, package, node)
-    if done.returncode:
-        reason = _decode_node_process_bytes(done.stderr).strip()
+        done = njs_launch.run("-e", _NODE_LOADER, kind, input=text, node=node, env_var=None,
+                              timeout=timeout, check=False)
+        status, out, err = done.returncode, done.stdout, done.stderr
+    except njs_launch.LaunchError as exc:
+        if exc.code != "ELAUNCHSTDINCLOSED":  # the loader may finish before reading all input
+            raise
+        status, out, err = (-1 if exc.status is None else exc.status), exc.stdout, exc.stderr
+    if status:
+        reason = _decode_node_process_bytes(err).strip()
         if reason.startswith("missing:"):
-            raise RuntimeError(
-                f"needs Node 26+ with {package} (npm i --no-save {package}): {reason[8:][:200]}"
-            )
+            raise RuntimeError(f"needs js-yaml (npm i --no-save js-yaml): {reason[8:][:200]}")
         raise ValueError(
             f"invalid {kind.split('-')[0].upper()}: {reason.removeprefix('parse:')[:300]}"
         )
-    return json.loads(_decode_node_process_bytes(done.stdout))
+    return json.loads(_decode_node_process_bytes(out))
 
 
 def load_toml(text):
@@ -4554,7 +4484,7 @@ def main(argv=None):
             text = Path(path).read_text(encoding="utf-8")
             try:
                 value = load_toml(text) if kind == "toml" else load_yaml(text, schema="core" if kind == "yaml-core" else "failsafe")
-            except RuntimeError as error:
+            except (RuntimeError, OSError) as error:
                 # Node is required only for this mode. Name the missing piece;
                 # other commands keep their existing type-only stderr.
                 print(error, file=sys.stderr)

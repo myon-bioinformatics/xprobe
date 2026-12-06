@@ -4,7 +4,7 @@ Also covers canonical launcher integration and the copied-file dependency bounda
 """
 from __future__ import annotations
 
-import ast, datetime, errno, json, os, shutil, subprocess, sys, threading
+import ast, datetime, json, os, re, shutil, subprocess, sys, threading
 from pathlib import Path; from typing import NamedTuple, Union
 
 import pytest
@@ -135,7 +135,7 @@ def test_backend_errors_name_the_missing_piece(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="npm i --no-save js-yaml"):
             xprobe.load_yaml("a: 1", node=real)
     monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
-    with pytest.raises(RuntimeError, match=r"Node 26\+.*node not found"):
+    with pytest.raises(FileNotFoundError, match="node executable not found"):
         xprobe.load_yaml("a: 1")
 
 
@@ -423,7 +423,7 @@ def test_node_v20_rejected(tmp_path, monkeypatch):
         on_eval="import json, sys; sys.stdout.write(json.dumps({'v': 20}))",
     )
     text = "a: 1\n"
-    with pytest.raises(RuntimeError, match=r"Node 26\+.*found Node 20"):
+    with pytest.raises(FileNotFoundError, match=r"26 or newer \(found 20\)"):
         xprobe._node_load("yaml-failsafe", text, str(script), 30)
 
 
@@ -442,49 +442,6 @@ def test_nonzero_exit_surfaces_parse_error(tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_timeout_cmd_includes_resolved_node(tmp_path, monkeypatch):
-    script = _write_fake_node(tmp_path, version="v26.0.0", on_eval="import time; time.sleep(60)")
-    njs_launch = xprobe._njs_launch_module()
-
-    def hang(*args, **kwargs):
-        raise njs_launch.LaunchError(
-            "njs_launch: Node process timed out",
-            code="ELAUNCHFAILURE",
-            stdout=b"",
-            stderr=b"",
-        )
-
-    monkeypatch.setattr(njs_launch, "run", hang)
-    with pytest.raises(subprocess.TimeoutExpired) as info:
-        xprobe._xprobe_node_run("-e", "sleep", input="x", node=str(script), timeout=7, check=False)
-    assert info.value.timeout == 7
-    assert info.value.cmd == [str(script), "-e", "sleep"]
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_loader_timeout_preserves_command_and_timeout(monkeypatch, tmp_path):
-    script = _write_fake_node(tmp_path, version="v26.0.0", on_eval="pass")
-    cmd = [str(script), "-e", xprobe._NODE_LOADER, "yaml-failsafe"]
-    timeout = 11
-    njs_launch = xprobe._njs_launch_module()
-
-    def launch_timeout(*args, **kwargs):
-        raise njs_launch.LaunchError(
-            "njs_launch: Node process timed out",
-            code="ELAUNCHFAILURE",
-            stdout=b"",
-            stderr=b"",
-        )
-
-    monkeypatch.setattr(njs_launch, "run", launch_timeout)
-
-    with pytest.raises(subprocess.TimeoutExpired) as info:
-        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), timeout)
-    assert info.value.cmd == cmd
-    assert info.value.timeout == timeout
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
 def test_stdin_closed_nonzero_surfaces_value_error(tmp_path, monkeypatch):
     script = _write_fake_node(tmp_path, version="v26.0.0", close_stdin_unread=True)
     monkeypatch.setenv("NODE_PATH", str(JS))
@@ -498,17 +455,15 @@ def test_explicit_missing_node_path_raises_file_not_found(tmp_path, monkeypatch)
     missing = tmp_path / "definitely-not-node"
     assert not missing.exists()
 
-    with pytest.raises(FileNotFoundError) as info:
+    with pytest.raises(FileNotFoundError, match=re.escape(str(missing))):
         xprobe._node_load("yaml-failsafe", "a: 1\n", str(missing), 30)
-    assert info.value.errno == errno.ENOENT
-    assert str(missing) in (info.value.filename or "")
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_node_not_on_path_raises_runtime_error(monkeypatch):
+def test_node_not_on_path_raises_file_not_found(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
     xprobe._njs_launch_module().clear_probe_cache()
-    with pytest.raises(RuntimeError, match=r"Node 26\+.*node not found"):
+    with pytest.raises(FileNotFoundError, match="node executable not found"):
         xprobe._node_load("yaml-failsafe", "a: 1\n", None, 30)
 
 
@@ -587,99 +542,14 @@ def test_unmapped_launch_error_propagates(tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_mutation_stdin_zero_mapping_required(tmp_path, monkeypatch):
-    payload = json.dumps({"z": 1}).encode()
-    script = _write_fake_node(
-        tmp_path,
-        version="v26.0.0",
-        close_stdin_unread=True,
-        stdin_close_exit_code=0,
-        stdin_close_stdout=payload,
-    )
-    monkeypatch.setenv("NODE_PATH", str(JS))
-    assert xprobe._node_load("yaml-failsafe", _LARGE_INPUT, str(script), 30) == {"z": 1}
-    njs_launch = xprobe._njs_launch_module()
-    real_map = xprobe._map_njs_launch_error
-
-    def map_without_stdin_zero_success(exc, command, timeout):
-        if exc.code == "ELAUNCHSTDINCLOSED" and (exc.status if exc.status is not None else -1) == 0:
-            raise exc
-        return real_map(exc, command, timeout)
-
-    monkeypatch.setattr(xprobe, "_map_njs_launch_error", map_without_stdin_zero_success)
-    with pytest.raises(njs_launch.LaunchError, match="stdin pipe closed"):
-        xprobe._node_load("yaml-failsafe", _LARGE_INPUT, str(script), 30)
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_mutation_timeout_mapping_required(tmp_path, monkeypatch):
-    script = _write_fake_node(tmp_path, version="v26.0.0", on_eval="pass")
-    njs_launch = xprobe._njs_launch_module()
-
-    def launch_timeout(*args, **kwargs):
-        raise njs_launch.LaunchError(
-            "njs_launch: Node process timed out",
-            code="ELAUNCHFAILURE",
-            stdout=b"",
-            stderr=b"",
-        )
-
-    monkeypatch.setattr(njs_launch, "run", launch_timeout)
-    with pytest.raises(subprocess.TimeoutExpired):
-        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), 9)
-
-    real_map = xprobe._map_njs_launch_error
-
-    def map_without_timeout(exc, command, timeout):
-        if exc.code == "ELAUNCHFAILURE" and "timed out" in str(exc):
-            raise exc
-        return real_map(exc, command, timeout)
-
-    monkeypatch.setattr(xprobe, "_map_njs_launch_error", map_without_timeout)
-    with pytest.raises(njs_launch.LaunchError, match="timed out"):
-        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), 9)
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_mutation_file_not_found_mapping_required(tmp_path, monkeypatch):
-    missing = tmp_path / "no-node-here"
-    with pytest.raises(FileNotFoundError):
-        xprobe._node_load("yaml-failsafe", "a: 1\n", str(missing), 30)
-
-    def broken_backend(exc, package, node):
-        raise RuntimeError(
-            f"needs Node 26+ with {package} (npm i --no-save {package}); node not found"
-        )
-
-    monkeypatch.setattr(xprobe, "_node_backend_error", broken_backend)
-    with pytest.raises(RuntimeError, match="node not found"):
-        xprobe._node_load("yaml-failsafe", "a: 1\n", str(missing), 30)
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_mutation_version_mapping_required(tmp_path, monkeypatch):
-    script = _write_fake_node(tmp_path, version="v20.0.0", on_eval="pass")
-    with pytest.raises(RuntimeError, match="found Node 20"):
-        xprobe._node_load("yaml-failsafe", "a: 1\n", str(script), 30)
-
-    def broken_backend(exc, package, node):
-        raise RuntimeError(
-            f"needs Node 26+ with {package} (npm i --no-save {package}); node not found"
-        )
-
-    monkeypatch.setattr(xprobe, "_node_backend_error", broken_backend)
-    with pytest.raises(RuntimeError, match="node not found"):
-        xprobe._node_load("yaml-failsafe", "a: 1\n", str(script), 30)
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
 @pytest.mark.parametrize('major', [24, 25])
 @pytest.mark.parametrize('explicit', [False, True])
 def test_below_node_26_reports_actual_version(tmp_path, monkeypatch, major, explicit):
     script = _write_fake_node(tmp_path, version=f'v{major}.0.0', on_eval='pass')
     monkeypatch.setattr(shutil, 'which', lambda name, **kw: str(script) if name == 'node' else None)
     xprobe._njs_launch_module().clear_probe_cache()
-    with pytest.raises(RuntimeError, match=rf'Node 26\+.*found Node {major}'):
+    # An explicit path names its version; rejected PATH candidates read as not found.
+    with pytest.raises(FileNotFoundError, match=rf'26 or newer \(found {major}\)' if explicit else 'not found'):
         xprobe._node_load('yaml-failsafe', 'a: 1\n', str(script) if explicit else None, 30)
 
 
