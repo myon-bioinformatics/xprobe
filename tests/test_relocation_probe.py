@@ -141,11 +141,11 @@ def test_bad_name_mutation(names):
 def test_compiler_invalid_rename_is_configuration_error(tmp_path, data, names, scope):
     from xprobe import rename_python_names
 
-    # AST parsing alone accepts these candidates. The compiler rejects them.
-    import ast
+    # AST validation differs across Python versions (notably __future__
+    # imports). The executable-code contract is compiler rejection, not
+    # whether ast.parse accepts the candidate on a particular interpreter.
     old, new = next(iter(names.items()))
     candidate = data.replace(old.encode(), new.encode())
-    ast.parse(candidate)
     compile(data, "source.py", "exec", dont_inherit=True)
     with pytest.raises(SyntaxError):
         compile(candidate, "candidate.py", "exec", dont_inherit=True)
