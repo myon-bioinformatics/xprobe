@@ -94,7 +94,7 @@ def test_vendored_launcher_keeps_its_contract():
 
 # The runtime floor remains 3.11. Full test suites and the stdlib job use 3.15.
 def test_stdlib_runtime_and_os_test_matrix_use_python_315():
-    assert fleet.python_floor(ROOT, job='test', workflow='ci.yml') == ('3.11', ['3.15'])
+    assert fleet.python_floor(ROOT, job='test', workflow='ci.yml') == ('3.12', ['3.15'])
     assert ('python -S -m unittest discover -s tests -p test_xprobe.py -v'
             in fleet.workflow_job(ROOT, 'test', 'ci.yml'))
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))

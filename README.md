@@ -59,7 +59,7 @@ xprobe owns read-only inventory and general relationship checks.
 
 The canonical artifact is `xprobe.py`: copy it to `vendor/xprobe.py` without pip or supporting modules. Like `markdown` and `ascii_artist`, the artifact provides functions, `__all__`, and `__version__`; import performs no I/O. A thin guarded main delegates to existing APIs.
 
-Python runtime target: 3.11–3.15. Tests use the `dev` dependency group in `pyproject.toml`; runtime uses the standard library only.
+Python runtime target: 3.12–3.15. Tests use the `dev` dependency group in `pyproject.toml`; runtime uses the standard library only.
 
 ## Public API
 
@@ -711,8 +711,8 @@ node vendor/py_launch.cjs --env-var XPROBE_PYTHON -- xprobe.py --strip-hidden - 
 `vendor.lock.json`); there is no per-tool `.cjs` wrapper. Arguments, stdin/stdout/stderr and
 the exit code are passed through unchanged; Python runs with `-S`. `XPROBE_PYTHON` picks
 the interpreter. Launcher failures (a Node older than 26, no compatible Python, spawn error, signal) exit 2.
-Supported use needs Python 3.11+ and has no in-process JavaScript API.
-The result parity workflow compares seeded corpus generation and JUnit import on Python 3.11–3.14 with the Python 3.15 outputs by SHA-256.
+Supported use needs Python 3.12+ and has no in-process JavaScript API.
+The result parity workflow compares seeded corpus generation and JUnit import on Python 3.12–3.14 with the Python 3.15 outputs by SHA-256.
 
 The former native JavaScript twin of the hidden-text rules (`hiddenText`, `stripHidden`,
 `hiddenTextRules`, and the old `xprobe.cjs` wrapper) was retired so that every

@@ -11,7 +11,7 @@
       "items": [
         "📄 単一ファイル",
         "🧰 標準ライブラリのみ",
-        "🐍 Python 3.11+",
+        "🐍 Python 3.12+",
         "👀 読み取り専用"
       ]
     },
@@ -136,7 +136,7 @@
                 },
                 {
                   "label": "⚡ uv",
-                  "intro": "uv で Python 3.11 以上を選んで実行します。",
+                  "intro": "uv で Python 3.12 以上を選んで実行します。",
                   "runbook": {
                     "key": "xprobe/uv",
                     "steps": [
