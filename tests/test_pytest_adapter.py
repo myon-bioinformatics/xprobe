@@ -1,6 +1,5 @@
 """Real pytest processes: native outcomes, evidence, and unchanged exit status."""
-import sys
-import json, os, shutil, xml.etree.ElementTree as ET
+import json, os, shutil, sys, xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest

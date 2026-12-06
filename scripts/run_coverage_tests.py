@@ -2,11 +2,7 @@
 """Run xprobe pytest coverage suite with safe non-Linux suite selection via vendored cli_args."""
 from __future__ import annotations
 
-import argparse
-import json
-import os
-import re
-import sys
+import argparse, json, os, re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

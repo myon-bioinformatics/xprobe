@@ -1,6 +1,5 @@
 """Repository-local bootstrap for the locked cli_args provider (tests and CI only)."""
-import importlib.util
-import sys
+import importlib.util, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

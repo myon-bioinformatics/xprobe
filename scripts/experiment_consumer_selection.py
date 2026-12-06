@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in historical RuleBook replay and larger-product selection benchmark."""
-import argparse
+import argparse, hashlib, importlib.util, itertools, json, platform, random, statistics, subprocess, sys, time, tracemalloc
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import importlib.util
-import itertools
-import json
-import platform
-import random
-import statistics
-import subprocess
-import sys
-import time
-import tracemalloc
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

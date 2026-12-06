@@ -1,9 +1,5 @@
 """Read-only OpenXML package inspection: stdlib API and CLI regressions."""
-import io
-import json
-import sys
-import unittest
-import zipfile
+import io, json, sys, unittest, zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET

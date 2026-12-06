@@ -1,10 +1,5 @@
 """Stdlib-only CPython branch measurement for tests and their CLI subprocesses."""
-import argparse
-import dis
-import json
-import os
-import runpy
-import sys
+import argparse, dis, json, os, runpy, sys
 from functools import cache
 from pathlib import Path
 from types import CodeType

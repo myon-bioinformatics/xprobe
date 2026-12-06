@@ -1,15 +1,12 @@
 """Reading legacy text: decode_text / readable_text, and mojibake detection, restoration, scan and CLI."""
-import sys
-import json
+import json, sys
 from pathlib import Path
 
 import pytest
 
 import xprobe
-from xprobe import decode_text
-
-
 from scripts.xprobe_support import load_vendored
+from xprobe import decode_text
 
 
 run_cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py").run_cli
