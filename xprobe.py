@@ -1577,11 +1577,11 @@ def python_call_references(source, *, names, argument_patterns=(), resolve_impor
     tree = ast.parse(source)
     resolved = _python_import_calls(source, tree) if resolve_imports else None
     rows = []
-    for node in ast.walk(tree):
+    for node in resolved if resolved is not None else ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         spelling = _python_dotted_name(node.func)
-        name = resolved.get(node) if resolved is not None else spelling
+        name = resolved[node] if resolved is not None else spelling
         if name not in names:
             continue
         literals = sorted({
@@ -1590,7 +1590,7 @@ def python_call_references(source, *, names, argument_patterns=(), resolve_impor
             for part in ast.walk(arg)
             if isinstance(part, ast.Constant) and isinstance(part.value, str)
             and any(fnmatch.fnmatchcase(part.value, pattern) for pattern in patterns)
-        })
+        }) if patterns else []
         if patterns and not literals:
             continue
         row = {"name": name, "kind": "call", "line": node.lineno,
