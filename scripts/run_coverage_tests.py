@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITE_NAME = re.compile(r"^[a-z_]+$")
 
 
 if __name__ == "__main__" and not __package__:
@@ -27,18 +24,8 @@ def build_pytest_args(
     repository: str,
 ) -> list[str]:
     """Build uv run --locked pytest argv; Linux always enforces full 90% branch coverage."""
-    paths: list[str] = []
-    if run_all == "false" and runner_os != "Linux":
-        try:
-            suites = json.loads(selected_suites)
-        except ValueError:
-            suites = None
-        if isinstance(suites, list) and suites and all(
-            isinstance(name, str) and SUITE_NAME.fullmatch(name) for name in suites
-        ):
-            candidates = [Path("tests", f"test_{name}.py") for name in suites]
-            if all((root / candidate).is_file() for candidate in candidates):
-                paths = [candidate.as_posix() for candidate in candidates]
+    cli_args = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    paths = [] if runner_os == "Linux" else cli_args.suite_paths(root, run_all, selected_suites, "tests/test_{}.py")
     args = [
         "uv", "run", "--locked", "pytest",
         "-p", "scripts.xprobe_pytest",
