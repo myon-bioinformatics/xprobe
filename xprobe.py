@@ -18,7 +18,7 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases", "timed_
            "emoji_sequences", "emoji_identity", "emoji_name", "emoji_find", "emoji_inventory",
            "load_emoji_names", "hidden_text", "hidden_text_rules", "strip_hidden", "hidden_text_scan",
            "mojibake_text", "restore_mojibake", "mojibake_scan", "decode_text", "readable_text",
-           "python_symbols", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
+           "python_symbols", "python_definition_collisions", "discover_files", "discover_python", "inspect_openxml", "xml_inventory",
            "openxml_relationship_target", "openxml_relationships",
            "python_import_references", "discover_import_references", "duplicate_python_symbols",
            "python_call_references", "discover_call_references",
@@ -1287,7 +1287,8 @@ def _definition_fingerprint(node, mode, table=None):
     return sha256(ast.dump(node, include_attributes=False).encode("utf-8")).hexdigest(), kind
 
 
-def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerprint_mode="exact"):
+def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerprint_mode="exact",
+                   binding_context=False):
     """Find Python definitions by shell-style name pattern, without importing.
 
     ``source`` is str or Python source bytes (encoding cookies/BOM supported).
@@ -1306,7 +1307,13 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerpr
     defaults, decorators and attributes are retained. Unsupported definitions
     are explicitly exact_only; fingerprints are review hints, not equivalence
     or deletion decisions. The fingerprint_kind field records coverage.
+    With binding_context=True, include the enclosing lexical definition's
+    source coordinates (0, 0 for module), whether this definition is in
+    its direct body, and whether it has decorators. This is observation,
+    not proof of execution order or actual runtime rebinding.
     """
+    if type(binding_context) is not bool:
+        raise TypeError("binding_context must be bool")
     if type(fingerprint) is not bool:
         raise TypeError("fingerprint must be bool")
     if fingerprint_mode not in ("exact", "renamed"):
@@ -1325,9 +1332,9 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerpr
         for table in _python_scope_table(source).get_children():
             if table.get_type() == "function":
                 tables.setdefault((table.get_name(), table.get_lineno()), []).append(table)
-    pending = [(ast.parse(source), "")]
+    pending = [(ast.parse(source), "", (0, 0), False)]
     while pending:
-        node, scope = pending.pop()
+        node, scope, scope_site, direct = pending.pop()
         kind = definitions.get(type(node))
         if kind is not None:
             qualified = scope + node.name
@@ -1336,6 +1343,9 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerpr
                     for glob in patterns):
                 row = {"name": node.name, "qualname": qualified,
                        "kind": kind, "line": node.lineno}
+                if binding_context:
+                    row.update(scope_line=scope_site[0], scope_column=scope_site[1],
+                               direct_body=direct, decorated=bool(node.decorator_list))
                 if fingerprint:
                     matches = tables.get((node.name, node.lineno), ()) if not scope else ()
                     digest, coverage = _definition_fingerprint(
@@ -1345,8 +1355,30 @@ def python_symbols(source, *, pattern="*", kinds=(), fingerprint=False, fingerpr
                         row["fingerprint_kind"] = coverage
                 rows.append(row)
             scope = qualified + "."
-        pending.extend((child, scope) for child in ast.iter_child_nodes(node))
+            scope_site = (node.lineno, node.col_offset + 1)
+        pending.extend((child, scope, scope_site, kind is not None or isinstance(node, ast.Module))
+                       for child in ast.iter_child_nodes(node))
     return sorted(rows, key=lambda row: (row["qualname"], row["line"]))
+
+
+def python_definition_collisions(source, *, pattern="*", kinds=()):
+    """Repeated definition names within one physical lexical scope.
+
+    Reuse python_symbols' observation; distinct definitions of enclosing
+    scopes stay separate, even when their qualified names coincide.
+    Return candidates, not runtime errors: conditional definitions,
+    overloads, properties and global/nonlocal bindings require review.
+    Direct undecorated candidates identify the simplest overwrite pattern.
+    Assignments and imports are outside this definition-only inventory.
+    """
+    groups = {}
+    for row in python_symbols(source, pattern=pattern, kinds=kinds, binding_context=True):
+        key = (row["scope_line"], row["scope_column"], row["qualname"])
+        groups.setdefault(key, []).append(row)
+    return [{"qualname": name, "scope_line": line, "scope_column": column,
+             "direct_undecorated": all(row["direct_body"] and not row["decorated"] for row in rows),
+             "definitions": rows}
+            for (line, column, name), rows in sorted(groups.items()) if len(rows) > 1]
 
 
 def _import_names(names):
