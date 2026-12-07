@@ -859,3 +859,74 @@ def test_environment_key_factor_with_real_process_and_path(tmp_path, stale_key):
         assert original.read_bytes() == data
         assert all(not root.exists() for root in roots)
     assert not (tmp_path / "moved").exists()
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared):
+    import os
+    import sys
+    from hashlib import sha256
+    from scripts.xprobe_support import load_vendored
+
+    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    entry = (
+        b"import sys\n"
+        b"try:\n"
+        b"    from probe_hidden_dependency import payload\n"
+        b"except ModuleNotFoundError as exc:\n"
+        b"    if exc.name != 'probe_hidden_dependency': raise\n"
+        b"    sys.exit(73)\n"
+        b"print(payload)\n"
+    )
+    dependency = b"payload = 'declared payload'\n"
+    originals = {"entry.py": entry, "probe_hidden_dependency.py": dependency}
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+    files = {"entry.py": "moved/entry.py"}
+    if declared:
+        files["probe_hidden_dependency.py"] = "moved/probe_hidden_dependency.py"
+    calls = []
+    roots = []
+
+    def observe(workspace, placements):
+        roots.append(workspace)
+        staged = {p.relative_to(workspace).as_posix()
+                  for p in workspace.rglob("*") if p.is_file()}
+        assert staged == {p.relative_to(workspace).as_posix()
+                          for p in placements.values()}
+        env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
+        env.update({k: str(workspace) for k in ("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
+        # Even if the caller supplies the original directory as PYTHONPATH,
+        # the explicitly isolated interpreter must not import from it.
+        env["PYTHONPATH"] = str(tmp_path)
+        result = cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B",
+                         str(placements["entry.py"]))),
+            cwd=workspace, env=cli.build_env(env, inherit=False),
+            stdin=b"", timeout=10, max_output_bytes=4096, allowed_codes=(0, 73),
+        )
+        calls.append((result.returncode, result.stdout, result.stderr))
+        if result.returncode == 73:
+            raise ModuleNotFoundError("probe_hidden_dependency")
+        return result.stdout
+
+    report = relocation_probe(tmp_path, files, observe=observe)
+    if declared:
+        assert len(calls) == 2
+        assert calls[0][1] in (b"declared payload\n", b"declared payload\r\n")
+        assert calls == [(0, calls[0][1], b"")] * 2
+        assert report["status"] == "pass", report
+        assert report["candidate_attempted"]
+        assert report["baseline_sha256"] == report["relocated_sha256"] == sha256(calls[0][1]).hexdigest()
+        assert report["mutation_plan"]["relative_paths_changed"] == 2
+    else:
+        assert calls == [(73, b"", b"")]
+        assert report["status"] == "baseline_failed", report
+        assert report["error_type"] == "ModuleNotFoundError"
+        assert not report["candidate_attempted"]
+        assert report["baseline_sha256"] is None
+        assert report["relocated_sha256"] is None
+    assert len(roots) == (2 if declared else 1)
+    assert all(not root.exists() for root in roots)
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+    assert not (tmp_path / "moved").exists()
