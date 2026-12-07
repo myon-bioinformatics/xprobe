@@ -127,7 +127,7 @@ statuses 0–5 are retained. It is not an authenticity or coverage guarantee.
 
 Shared normal/error receipt tests live upstream. Consumers keep real-producer
 integration and domain-specific expectations, not copies of the validator suite.
-The initial consumer is [SearchSeq PR #24](https://github.com/myon-bioinformatics/search_seq_including_spaces/pull/24):
+The initial consumer is [SearchSeq PR #24](https://github.com/myon-bioinformatics/SciSeqInfSuites/pull/24):
 the pinned vendor update and removal of local envelope/count/identity checks
 must ship in that same downstream PR after this upstream change passes tests.
 
