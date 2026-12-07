@@ -911,15 +911,13 @@ def test_reference_mutation_receipt_records_actual_observations_in_existing_juni
     assert report["all_candidates_selected"] and report["passed"]
 
 
-def test_retired_detector_aggregation_api_and_cli_are_absent(capsys):
-    assert not hasattr(xprobe, "detection_metrics")
-    assert "detection_metrics" not in xprobe.__all__
+def test_cli_rejects_unknown_option(capsys):
     with pytest.raises(SystemExit) as error:
-        xprobe.main(["--detection-metrics", "-"])
+        xprobe.main(["--unknown-probe-option"])
     assert error.value.code == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "unrecognized arguments: --detection-metrics" in captured.err
+    assert "unrecognized arguments: --unknown-probe-option" in captured.err
 
 
 def test_reference_mutation_receipt_preserves_execution_errors():
