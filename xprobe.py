@@ -4,7 +4,7 @@ Importing this module performs no I/O. Probes execute only caller-supplied
 callables, and are not a sandbox or a timeout mechanism.
 """
 
-import ast, codecs, fnmatch, importlib, importlib.util, json, os, random, re, stat, unicodedata, xml.etree.ElementTree as ET
+import ast, codecs, fnmatch, json, os, random, re, stat, unicodedata, xml.etree.ElementTree as ET
 from pathlib import Path
 
 __version__ = "0.4.0"
@@ -2892,8 +2892,8 @@ def cases_from_junit(text, *, max_cases=1000, max_bytes=1_000_000,
 
 # --- structured config loading (TOML / YAML) -------------------------------
 # TOML uses the standard library; YAML uses Node 26+ with js-yaml resolved
-# through NODE_PATH or the current directory, using the locked canonical
-# launcher at vendor/njs_launch.py relative to this module.
+# through NODE_PATH or the current directory, started by the locked cli_args
+# at vendor/cli_args.py relative to this module.
 # Text goes through stdin; the script is fixed; no input is evaluated.
 _NODE_LOADER = r"""
 const kind = process.argv[1];
@@ -2913,38 +2913,14 @@ process.stdin.on('data', (c) => (text += c)).on('end', () => {
 """
 
 
-_NJS_LAUNCH = None
-_MIN_NODE_MAJOR = 26
-
-
-def _sibling_njs_launch_path():
-    return Path(__file__).resolve().parent / "vendor" / "njs_launch.py"
-
-
-def _njs_launch_module():
-    """Load the canonical launcher only when YAML is requested."""
-    global _NJS_LAUNCH
-    if _NJS_LAUNCH is None:
-        path = _sibling_njs_launch_path()
-        if not path.is_file():
-            raise RuntimeError("YAML requires the canonical vendor/njs_launch.py (Node 26+)")
-        spec = importlib.util.spec_from_file_location("_vendored_njs_launch", path)
-        if spec is None or spec.loader is None:
-            raise RuntimeError("cannot load canonical vendor/njs_launch.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        if module.MIN_NODE_MAJOR < _MIN_NODE_MAJOR:
-            raise RuntimeError("canonical vendor/njs_launch.py must require Node 26+")
-        _NJS_LAUNCH = module
-    return _NJS_LAUNCH
-
-
-def _decode_node_process_bytes(data):
-    if isinstance(data, str):
-        return data
-    if not data:
-        return ""
-    return data.decode("utf-8", errors="replace")
+def _cli_args_module():
+    """Load the locked cli_args provider only when YAML is requested."""
+    import runpy, sys
+    source = Path(__file__).resolve().parent / "vendor" / "cli_args.py"
+    if not source.is_file():
+        raise RuntimeError("YAML requires the locked vendor/cli_args.py (Node 26+)")
+    load = getattr(sys.modules.get("xprobe_cli_args"), "load_vendored", None) or runpy.run_path(str(source))["load_vendored"]
+    return load("xprobe_cli_args", source)
 
 
 def _node_load(kind, text, node, timeout):
@@ -2952,23 +2928,18 @@ def _node_load(kind, text, node, timeout):
         raise TypeError("text must be a string")
     if kind not in ("yaml-failsafe", "yaml-core"):
         raise ValueError("unknown YAML reader")
-    njs_launch = _njs_launch_module()
-    try:
-        done = njs_launch.run("-e", _NODE_LOADER, kind, input=text, node=node, env_var=None,
-                              timeout=timeout, check=False)
-        status, out, err = done.returncode, done.stdout, done.stderr
-    except njs_launch.LaunchError as exc:
-        if exc.code != "ELAUNCHSTDINCLOSED":  # the loader may finish before reading all input
-            raise
-        status, out, err = (-1 if exc.status is None else exc.status), exc.stdout, exc.stderr
-    if status:
-        reason = _decode_node_process_bytes(err).strip()
+    # The loader may finish before reading all input; the child's own result still counts.
+    done = _cli_args_module().run_node("-e", _NODE_LOADER, kind, node=node, stdin=text, timeout=timeout)
+    if done.timed_out:
+        raise RuntimeError(f"YAML reader timed out after {timeout}s")
+    if done.returncode:
+        reason = done.stderr.strip()
         if reason.startswith("missing:"):
             raise RuntimeError(f"needs js-yaml (npm i --no-save js-yaml): {reason[8:][:200]}")
         raise ValueError(
             f"invalid {kind.split('-')[0].upper()}: {reason.removeprefix('parse:')[:300]}"
         )
-    return json.loads(_decode_node_process_bytes(out))
+    return json.loads(done.stdout)
 
 
 def load_toml(text):

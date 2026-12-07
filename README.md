@@ -571,12 +571,12 @@ signed 64-bit integers. No Node process or JavaScript parser is needed.
 only strings, lists and dicts like PyYAML's `BaseLoader` (so `on:` stays `"on"`),
 `schema="core"` types scalars by YAML 1.2 (`yes` stays a string). The YAML package
 resolves through `NODE_PATH` or the current directory (`npm i --no-save js-yaml`);
-without them a `RuntimeError` says what is missing; a missing or older Node raises the
-launcher's `NodeNotFoundError`, a timeout its `LaunchError`. Text goes through stdin to a fixed
+without them a `RuntimeError` says what is missing (also on a timeout); a missing or older
+Node raises cli_args' `NodeNotFoundError`. Text goes through stdin to a fixed
 script; nothing in the input is evaluated.
 
 `xprobe.py` remains one file. Only YAML loading needs Node 26+.
-YAML requires the canonical, pinned `vendor/njs_launch.py` relative to the script.
+YAML requires the locked `vendor/cli_args.py` (its `run_node`) relative to the script.
 If copying `xprobe.py`, include that provider and its license for YAML use; no second launcher is embedded.
 Search, TOML, JUnit and other non-Node commands still work from the single file.
 `python xprobe.py --load yaml` exits 2 with a diagnostic when the launcher, Node or reader package is missing.
@@ -770,7 +770,7 @@ xprobe. CI pins checkout v7.0.1,
 setup-node v7.2.0, setup-uv v10.4.1, and upload-artifact v7
 by full commit SHA (or major tag for upload-artifact), and uses the latest uv.
 Python for CI comes from setup-uv (`actions/setup-python` is not used).
-``load_yaml`` requires Node 26+ and the canonical ``vendor/njs_launch.py``.
+``load_yaml`` requires Node 26+ and the locked ``vendor/cli_args.py``.
 The standalone non-Node commands do not require that file. Setup actions using
 Node 24 require runner 2.327.1 or newer (GitHub-hosted runners are used).
 

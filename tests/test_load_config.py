@@ -164,7 +164,7 @@ def test_cli_load(tmp_path, capsys):
         xprobe.main(["--load", "ini", str(tmp_path / "w.yml")])
 
 
-# ──── vendored njs_launch: direct output and error contracts ────
+# ──── locked cli_args launcher: direct output and error contracts ────
 
 _STDIN_CLOSED_PAYLOAD = "a = " + repr("x" * 70000) + "\n"
 _LARGE_INPUT = "k: v\n" + ("#" * (4 * 1024 * 1024 - 5))
@@ -315,14 +315,16 @@ class _FakeNodePopen:
 
 
 @pytest.fixture
-def _njs_launch_process_layer_stub(monkeypatch):
-    njs_launch = xprobe._njs_launch_module()
-    real_run = njs_launch.subprocess.run
-    real_popen = njs_launch.subprocess.Popen
+def _node_process_layer_stub(monkeypatch):
+    monkeypatch.delenv("CLI_ARGS_NODE", raising=False)
+    real_run = subprocess.run
+    real_popen = subprocess.Popen
 
     def _complete_fake_run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
         spec = _FAKE_NODE_SPECS[_fake_node_key(argv[0])]
-        proc = _FakeNodePopen(argv, spec.on_eval, close_stdin_unread=spec.close_stdin_unread)
+        proc = _FakeNodePopen(argv, spec.on_eval, close_stdin_unread=spec.close_stdin_unread,
+                              stdin_close_exit_code=spec.stdin_close_exit_code,
+                              stdin_close_stdout=spec.stdin_close_stdout)
         input_data = kwargs.get("input")
         if input_data is not None:
             payload = input_data.encode("utf-8") if isinstance(input_data, str) else input_data
@@ -374,8 +376,6 @@ def _njs_launch_process_layer_stub(monkeypatch):
             **kwargs,
         )
 
-    monkeypatch.setattr(njs_launch.subprocess, "run", fake_run)
-    monkeypatch.setattr(njs_launch.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     yield
@@ -404,7 +404,7 @@ def _write_fake_node(
     return dest
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 def test_normal_load_returns_decoded_result(tmp_path, monkeypatch):
     monkeypatch.setenv("NODE_PATH", str(JS))
     script = _write_fake_node(
@@ -415,7 +415,7 @@ def test_normal_load_returns_decoded_result(tmp_path, monkeypatch):
     assert xprobe._node_load("yaml-failsafe", "a: 1\n", str(script), 30) == {"ok": True}
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 def test_node_v20_rejected(tmp_path, monkeypatch):
     monkeypatch.setenv("NODE_PATH", str(JS))
     script = _write_fake_node(
@@ -428,7 +428,7 @@ def test_node_v20_rejected(tmp_path, monkeypatch):
         xprobe._node_load("yaml-failsafe", text, str(script), 30)
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 def test_nonzero_exit_surfaces_parse_error(tmp_path, monkeypatch):
     monkeypatch.setenv("NODE_PATH", str(JS))
     script = _write_fake_node(
@@ -442,7 +442,7 @@ def test_nonzero_exit_surfaces_parse_error(tmp_path, monkeypatch):
         xprobe._node_load("yaml-failsafe", text, str(script), 30)
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 def test_stdin_closed_nonzero_surfaces_value_error(tmp_path, monkeypatch):
     script = _write_fake_node(tmp_path, version="v26.0.0", close_stdin_unread=True)
     monkeypatch.setenv("NODE_PATH", str(JS))
@@ -451,7 +451,7 @@ def test_stdin_closed_nonzero_surfaces_value_error(tmp_path, monkeypatch):
         xprobe._node_load("yaml-failsafe", _STDIN_CLOSED_PAYLOAD, str(script), 30)
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 def test_explicit_missing_node_path_raises_file_not_found(tmp_path, monkeypatch):
     missing = tmp_path / "definitely-not-node"
     assert not missing.exists()
@@ -460,16 +460,16 @@ def test_explicit_missing_node_path_raises_file_not_found(tmp_path, monkeypatch)
         xprobe._node_load("yaml-failsafe", "a: 1\n", str(missing), 30)
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 def test_node_not_on_path_raises_file_not_found(monkeypatch):
+    monkeypatch.delenv("NODE", raising=False)
     monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
-    xprobe._njs_launch_module().clear_probe_cache()
     with pytest.raises(FileNotFoundError, match="node executable not found"):
         xprobe._node_load("yaml-failsafe", "a: 1\n", None, 30)
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_node_env_var_does_not_override_path(tmp_path, monkeypatch):
+@pytest.mark.usefixtures("_node_process_layer_stub")
+def test_unusable_node_env_falls_back_to_path(tmp_path, monkeypatch):
     monkeypatch.setenv("NODE", str(tmp_path / "nonexistent-x"))
     script = _write_fake_node(
         tmp_path,
@@ -481,11 +481,10 @@ def test_node_env_var_does_not_override_path(tmp_path, monkeypatch):
         "which",
         lambda name, **kw: str(script) if name == "node" else None,
     )
-    xprobe._njs_launch_module().clear_probe_cache()
     assert xprobe._node_load("yaml-failsafe", "a: 1\n", None, 30) == {"via": "path"}
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 def test_stdin_closed_zero_exit_returns_result_with_large_input(tmp_path, monkeypatch):
     payload = json.dumps({"ok": True}).encode()
     script = _write_fake_node(
@@ -499,7 +498,7 @@ def test_stdin_closed_zero_exit_returns_result_with_large_input(tmp_path, monkey
     assert xprobe._node_load("yaml-failsafe", _LARGE_INPUT, str(script), 30) == {"ok": True}
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 @node_ready
 def test_load_yaml_under_python_I_subprocess():
     env = os.environ.copy()
@@ -523,32 +522,12 @@ def test_load_yaml_under_python_I_subprocess():
     assert ast.literal_eval(done.stdout.strip()) == {"a": "1"}
 
 
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
-def test_unmapped_launch_error_propagates(tmp_path, monkeypatch):
-    script = _write_fake_node(tmp_path, version="v26.0.0", on_eval="pass")
-    njs_launch = xprobe._njs_launch_module()
-
-    def launch_weird(*args, **kwargs):
-        raise njs_launch.LaunchError(
-            "njs_launch: unexpected child failure",
-            code="EUNMAPPED",
-            status=2,
-            stdout=b"",
-            stderr=b"",
-        )
-
-    monkeypatch.setattr(njs_launch, "run", launch_weird)
-    with pytest.raises(njs_launch.LaunchError, match="unexpected child failure"):
-        xprobe._node_load("yaml-failsafe", "a = 1\n", str(script), 30)
-
-
-@pytest.mark.usefixtures("_njs_launch_process_layer_stub")
+@pytest.mark.usefixtures("_node_process_layer_stub")
 @pytest.mark.parametrize('major', [24, 25])
 @pytest.mark.parametrize('explicit', [False, True])
 def test_below_node_26_reports_actual_version(tmp_path, monkeypatch, major, explicit):
     script = _write_fake_node(tmp_path, version=f'v{major}.0.0', on_eval='pass')
     monkeypatch.setattr(shutil, 'which', lambda name, **kw: str(script) if name == 'node' else None)
-    xprobe._njs_launch_module().clear_probe_cache()
     # An explicit path names its version; rejected PATH candidates read as not found.
     with pytest.raises(FileNotFoundError, match=rf'26 or newer \(found {major}\)' if explicit else 'not found'):
         xprobe._node_load('yaml-failsafe', 'a: 1\n', str(script) if explicit else None, 30)
@@ -563,7 +542,7 @@ def test_copied_xprobe_runs_without_helper(tmp_path):
     (script_dir / "note.txt").write_text("TODO keep\n", encoding="utf-8")
     (script_dir / "w.yml").write_text("on: push\n", encoding="utf-8")
     assert not (script_dir / "vendor").exists()
-    assert not (script_dir / "njs_launch.py").exists()
+    assert not (script_dir / "cli_args.py").exists()
 
     def run(*args):
         return run_cli("xprobe.py", *args, python_options=("-S",), cwd=script_dir, timeout=30)
@@ -571,7 +550,7 @@ def test_copied_xprobe_runs_without_helper(tmp_path):
     help_done = run("--help")
     assert help_done.returncode == 0, help_done.stderr
     assert "--search" in help_done.stdout
-    assert "njs_launch" not in help_done.stderr
+    assert "cli_args" not in help_done.stderr
 
     search = run("--search", "TODO", "--root", "note.txt")
     assert search.returncode == 0, search.stderr
@@ -604,43 +583,29 @@ def test_copied_xprobe_runs_without_helper(tmp_path):
     loaded = run("--load", "yaml", "w.yml")
     assert loaded.returncode == 2, loaded.stderr
     assert loaded.stdout == ""
-    assert "canonical vendor/njs_launch.py" in loaded.stderr
+    assert "locked vendor/cli_args.py" in loaded.stderr
     assert "Traceback" not in loaded.stderr
 
 
-def test_checkout_uses_canonical_launcher(monkeypatch):
-    monkeypatch.setattr(xprobe, "_NJS_LAUNCH", None)
-    module = xprobe._njs_launch_module()
-    assert Path(module.__file__).resolve() == ROOT / "vendor" / "njs_launch.py"
-    assert module.MIN_NODE_MAJOR >= 26
+def test_checkout_uses_locked_cli_args():
+    module = xprobe._cli_args_module()
+    assert Path(module.__file__).resolve() == ROOT / "vendor" / "cli_args.py"
 
 
-def test_missing_launcher_never_uses_a_second_implementation(monkeypatch, tmp_path):
-    monkeypatch.setattr(xprobe, "_NJS_LAUNCH", None)
-    monkeypatch.setattr(xprobe, "_sibling_njs_launch_path", lambda: tmp_path / "njs_launch.py")
+def test_missing_cli_args_never_uses_a_second_implementation(monkeypatch, tmp_path):
+    monkeypatch.setattr(xprobe, "__file__", str(tmp_path / "xprobe.py"))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("must not launch Node"))
     assert xprobe.load_toml('title = "x"\n') == {"title": "x"}
-    with pytest.raises(RuntimeError, match="canonical vendor/njs_launch.py"):
+    with pytest.raises(RuntimeError, match="locked vendor/cli_args.py"):
         xprobe.load_yaml("a: 1\n")
-    assert xprobe._NJS_LAUNCH is None
-
-
-def test_rejects_launcher_below_supported_node_floor(monkeypatch, tmp_path):
-    helper = tmp_path / "njs_launch.py"
-    helper.write_text("MIN_NODE_MAJOR = 24\n", encoding="utf-8")
-    monkeypatch.setattr(xprobe, "_NJS_LAUNCH", None)
-    monkeypatch.setattr(xprobe, "_sibling_njs_launch_path", lambda: helper)
-    with pytest.raises(RuntimeError, match="must require Node 26"):
-        xprobe.load_yaml("a: 1\n")
-    assert xprobe._NJS_LAUNCH is None
 
 
 @node_ready
 def test_copied_yaml_uses_canonical_launcher(tmp_path):
     (tmp_path / "xprobe.py").write_bytes((ROOT / "xprobe.py").read_bytes())
     (tmp_path / "vendor").mkdir()
-    (tmp_path / "vendor" / "njs_launch.py").write_bytes(
-        (ROOT / "vendor" / "njs_launch.py").read_bytes())
+    (tmp_path / "vendor" / "cli_args.py").write_bytes(
+        (ROOT / "vendor" / "cli_args.py").read_bytes())
     (tmp_path / "w.yml").write_text("on: push\n", encoding="utf-8")
     result = run_cli("xprobe.py", "--load", "yaml", "w.yml",
                      python_options=("-S",), cwd=tmp_path,
