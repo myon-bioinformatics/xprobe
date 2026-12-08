@@ -996,8 +996,8 @@ def _normalized_line(line, steps):
             i = f['end']
             continue
         j = i + 1
-        if 'nfkc' in steps:
-            # Keep combining marks (including half-width voiced marks) with their base.
+        if 'nfkc' in steps and line[i] not in '\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029':
+            # Keep combining marks with their base, never with a preceding line separator.
             while j < n and j not in removed and _combining(line[j]):
                 j += 1
         cluster = line[i:j]

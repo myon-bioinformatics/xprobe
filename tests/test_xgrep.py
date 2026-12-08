@@ -76,6 +76,14 @@ def test_whole_text_normalization_maps_across_lines_without_changing_default():
     assert xprobe.search_text('a\nb', 'a\nb', normalize=('casefold',), multiline=True)[0]['match'] == 'a\nb'
 
 
+@pytest.mark.parametrize('separator', ['\n', '\r\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'])
+def test_whole_text_normalization_starts_combining_marks_on_their_original_line(separator):
+    text = 'a' + separator + '\u0301b'
+    rows = xprobe.search_text(text, '\u0301', normalize=('nfkc',), multiline=True)
+    assert rows == [{'line': 2, 'column': 1, 'end_line': 2, 'end_column': 2,
+                     'match': '\u0301', 'normalized': '\u0301', 'text': text}]
+
+
 def test_whole_text_search_validates_options_and_empty_normalized_pattern():
     with pytest.raises(TypeError, match='multiline'):
         xprobe.search_text('a', 'a', multiline=1)

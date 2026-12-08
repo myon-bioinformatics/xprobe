@@ -309,7 +309,7 @@ commands are run by the probe. Callers must supply a side-effect-safe check.
 - File search excludes hidden entries by default, skips symlinks/special files, binary/NUL, oversized and undecodable files. Explicit root files are searched regardless of their name. Skips and read errors are distinct from an empty match set.
 - Positive byte/match limits are required. File truncation is reported only if another match exists after the limit. `search_text` returns a capped list; it has no truncation metadata.
 - Regex uses Python `re`, without a timeout. Patterns and directory trees should be trusted. Filesystem races are not isolated; this is not a hardened sandbox for hostile changing trees.
-- No `.gitignore` interpretation, multiline regex, overlap search, AST/semantic analysis, automatic target discovery, unrestricted fuzzing engine or subprocess execution.
+- File search remains line-local. No `.gitignore` interpretation, overlap search, AST/semantic analysis, automatic target discovery, unrestricted fuzzing engine or subprocess execution.
 - `run_cases` validates all case specifications before calling the target. It runs in the current process: targets can have side effects or hang. There is no rollback, isolation or timeout. `KeyboardInterrupt` and `SystemExit` propagate. Empty case lists pass vacuously; they do not prove coverage.
 - Expected-value comparisons use Python equality. Results may contain arbitrary Python values and are not necessarily JSON serializable.
 
