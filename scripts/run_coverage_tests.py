@@ -54,8 +54,8 @@ def main(argv: list[str] | None = None) -> int:
         repository=args.repository,
     )
     cli_args = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
-    result = cli_args.run_command(cli_args.Command(argv_cmd), cwd=ROOT, capture=False)
-    return 0 if result.returncode is None else result.returncode
+    cli_args.run_command(cli_args.Command(argv_cmd), cwd=ROOT, capture=False, check=True)
+    return 0
 
 
 if __name__ == "__main__":

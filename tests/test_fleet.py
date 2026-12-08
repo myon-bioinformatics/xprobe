@@ -120,6 +120,33 @@ def test_ci_preserves_full_coverage_and_selects_known_os_tests(os_name, run_all,
     assert "enforce-rfp: true" in fleet.workflow_job(ROOT, "actionlint")
 
 
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_coverage_runner_requires_checked_exit(monkeypatch, exit_code):
+    import subprocess
+
+    runner = load_vendored("xprobe_ci_run_coverage_tests", "scripts/run_coverage_tests.py")
+    monkeypatch.setattr(runner, "build_pytest_args",
+                        lambda *args, **kwargs: [sys.executable, "-c", f"raise SystemExit({exit_code})"])
+    if exit_code:
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            runner.main([])
+        assert exc.value.returncode == exit_code
+    else:
+        assert runner.main([]) == 0
+
+
+def test_coverage_runner_rejects_unobserved_exit(monkeypatch):
+    import subprocess
+
+    runner = load_vendored("xprobe_ci_run_coverage_tests", "scripts/run_coverage_tests.py")
+    provider = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+    monkeypatch.setattr(runner, "build_pytest_args", lambda *args, **kwargs: [sys.executable, "-V"])
+    incomplete = provider.CommandResult((sys.executable, "-V"), None, "", "", False)
+    monkeypatch.setattr(provider, "_run_command_with_bytes", lambda *args, **kwargs: (incomplete, b"", b""))
+    with pytest.raises(subprocess.SubprocessError, match="no observed exit status"):
+        runner.main([])
+
+
 def test_junit_cli_output_writes_atomically_only_on_complete_import(tmp_path):
     import xprobe
 
