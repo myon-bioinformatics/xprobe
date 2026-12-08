@@ -37,6 +37,60 @@ def test_regex_runs_on_the_view_and_empty_matches_map_to_original_positions():
     assert xprobe.normalize_text("Ａ B\x1b[1m\nｶﾞ") == "ab\nガ"
 
 
+@pytest.mark.parametrize('separator', ['\n', '\r\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'])
+def test_whole_text_literal_matches_preserve_original_line_coordinates(separator):
+    text = 'prefix [1]' + separator + '日本[2] end'
+    pattern = '[1]' + separator + '日本[2]'
+    assert xprobe.search_text(text, pattern) == []
+    assert xprobe.search_text(text, pattern, multiline=True) == [{
+        'line': 1, 'column': 8, 'end_line': 2, 'end_column': 6,
+        'match': pattern, 'text': text,
+    }]
+    assert xprobe.search_text(text, '.*', multiline=True) == []
+
+
+def test_whole_text_regex_empty_matches_flags_and_limit():
+    text = 'a\r\nb\n'
+    rows = xprobe.search_text(text, r'\A|\Z', regex=True, multiline=True)
+    assert [(r['line'], r['column'], r['end_line'], r['end_column'], r['match']) for r in rows] == [
+        (1, 1, 1, 1, ''), (3, 1, 3, 1, ''),
+    ]
+    assert xprobe.search_text(text, 'a.*b', regex=True, multiline=True) == []
+    assert xprobe.search_text(text, '(?s)a.*b', regex=True, multiline=True)[0]['match'] == 'a\r\nb'
+    assert len(xprobe.search_text(text, '(?m)^', regex=True, multiline=True)) == 3
+    assert len(xprobe.search_text(text, '(?m)^', regex=True, multiline=True, max_matches=1)) == 1
+    assert xprobe.search_text('', '^$', regex=True, multiline=True) == [{
+        'line': 1, 'column': 1, 'end_line': 1, 'end_column': 1, 'match': '', 'text': '',
+    }]
+
+
+def test_whole_text_normalization_maps_across_lines_without_changing_default():
+    text = 'x Ｓtraße\r\nｶﾞ\n Ａ end'
+    steps = ('nfkc', 'casefold', 'spaces')
+    assert xprobe.search_text(text, 'STRASSE\nガ A', normalize=steps) == []
+    rows = xprobe.search_text(text, 'STRASSE\nガ A', normalize=steps, multiline=True)
+    assert rows == [{'line': 1, 'column': 3, 'end_line': 3, 'end_column': 3,
+                     'match': 'Ｓtraße\r\nｶﾞ\n Ａ', 'normalized': 'strasseガa', 'text': text}]
+    zero = xprobe.search_text(text, '(?=ガ)', regex=True, normalize=steps, multiline=True)
+    assert [(r['line'], r['column'], r['end_line'], r['end_column']) for r in zero] == [(2, 1, 2, 1)]
+    assert xprobe.search_text('a\nb', 'a\nb', normalize=('casefold',), multiline=True)[0]['match'] == 'a\nb'
+
+
+@pytest.mark.parametrize('separator', ['\n', '\r\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029'])
+def test_whole_text_normalization_starts_combining_marks_on_their_original_line(separator):
+    text = 'a' + separator + '\u0301b'
+    rows = xprobe.search_text(text, '\u0301', normalize=('nfkc',), multiline=True)
+    assert rows == [{'line': 2, 'column': 1, 'end_line': 2, 'end_column': 2,
+                     'match': '\u0301', 'normalized': '\u0301', 'text': text}]
+
+
+def test_whole_text_search_validates_options_and_empty_normalized_pattern():
+    with pytest.raises(TypeError, match='multiline'):
+        xprobe.search_text('a', 'a', multiline=1)
+    with pytest.raises(ValueError, match='empty after normalization'):
+        xprobe.search_text('a', '\n ', normalize=('spaces',), multiline=True)
+
+
 @pytest.mark.parametrize("preset,text,expected", [
     ("git-sha", "at " + "a" * 40 + " ok", "a" * 40),
     ("iso-timestamp", "t=2026-10-14T08:00:00Z;", "2026-10-14T08:00:00Z"),
