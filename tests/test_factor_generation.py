@@ -180,11 +180,10 @@ def test_generation_never_executes_targets(monkeypatch):
     assert xprobe.generate_factor_cases()['selected_count'] == 20
 
 
-def test_legacy_seeded_sampling_unchanged():
-    cases = xprobe.generate_cases(seed=42, count=5)
-    assert [case['origin_id'] for case in cases] == [
-        'data_comma', 'short_sha', 'invalid_sha', 'escaped_sql_name', 'crlf']
+def test_seeded_sampling_draws_from_the_whole_corpus():
+    cases = xprobe.generate_cases(seed=42, count=200)
     source = {case['id']: case for case in xprobe.known_bad_cases()}
+    assert {case['origin_id'] for case in cases} == set(source)
     for index, case in enumerate(cases):
         origin = case['origin_id']
         assert case == {**source[origin], 'id': f'generated-{index}-{origin}',

@@ -2528,11 +2528,6 @@ _BAD_CASES = (
     ('data_comma', 'url', 'data:,text', 'An empty media type is valid data-URL syntax.'),
     ('escaped_sql_name', 'sql', '"a""b"', 'Quoted identifiers may contain escaped delimiters.'),
     ('null_not_measured', 'json', None, 'Null means not measured; do not conflate with empty or zero.'),
-)
-
-# Keep the original ordered sampling population stable as the corpus grows.
-_LEGACY_BAD_CASES = _BAD_CASES
-_BAD_CASES += (
     ('punycode_homograph', 'url', 'http://xn--pypal-4ve.com', 'Punycode IDN label decodes to mixed-script homoglyph \'pаypal\'.'),
     ('unicode_homograph_url', 'url', 'https://pаypal.com/login', 'Cyrillic \'а\' (U+0430) spoofing Latin \'a\' in URL domain label.'),
     ('whole_script_homograph_url', 'url', 'http://xn--80ak6aa92e.com', 'Punycode label decodes to Cyrillic label spoofing Latin \'apple\' under \'.com\' TLD.'),
@@ -2560,8 +2555,7 @@ def generate_cases(*, seed=0, count=20, category=None):
         raise ValueError('seed must be an integer')
     if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= 10000:
         raise ValueError('count must be an integer between 0 and 10000')
-    legacy_ids = {row[0] for row in _LEGACY_BAD_CASES}
-    pool = [case for case in known_bad_cases(category) if case["id"] in legacy_ids]
+    pool = known_bad_cases(category)
     rng = random.Random(seed)
     result = []
     for index in range(count):

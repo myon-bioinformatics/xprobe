@@ -388,7 +388,7 @@ xprobe also emits the shared importer's compact failure JSON.
 
 ## Factor input prototype (Issue #8)
 
-`generate_cases()` retains its original sampling contract. The independent
+`generate_cases()` samples the whole explained corpus. The independent
 `generate_factor_cases()` creates inputs from the built-in boundary product
 (currently six text × six number presets). Candidate counts follow the enumerated
 product. See [factor schema and scope](docs/factor-generation.md).
