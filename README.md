@@ -65,7 +65,7 @@ Python runtime target: 3.12–3.15. Tests use the `dev` dependency group in `pyp
 
 | Function | Contract |
 | --- | --- |
-| `search_text(text, pattern, ...)` | Literal by default; optional regex/case folding; line/column coordinates start at 1, end column exclusive. Returns non-overlapping, line-local matches. |
+| `search_text(text, pattern, ...)` | Literal by default; optional regex/case folding; line/column coordinates start at 1, end column exclusive. Returns non-overlapping, line-local matches unless `multiline=True` explicitly selects the whole string. |
 | `search_files(root, pattern, ...)` | Sorted file/directory traversal with matches, skipped files, errors and a truncation flag. UTF-8 by default. |
 | `boundary_cases(kind="text")` | Fresh named text or number inputs, including empty/NUL/Unicode or negative/zero/type boundaries. |
 | `run_cases(function, cases)` | Execute caller-supplied `function(value)` against explicit expected values or exception types. Aggregate pass/fail and raw observed results. |
@@ -83,6 +83,16 @@ assert xprobe.run_cases(int, [
 # Presets supply inputs; callers decide the expected behavior of their target.
 inputs = xprobe.boundary_cases("text")
 ```
+
+`search_text(..., multiline=True)` also matches literals across line separators,
+for example a recorded path containing a newline. This mode adds `end_line` to
+each result and returns the complete original input in `text`. Start and
+exclusive end coordinates refer to the original text, including after
+normalization; CRLF is one line boundary and other `str.splitlines()` boundaries
+are recognized. With `normalize=("spaces",)`, whitespace including newlines is
+removed from both the searched view and a literal pattern. Regex flags are not
+implicitly enabled: use `(?m)` for line anchors or `(?s)` for a dot that includes
+newlines. The default, `search_files`, and the CLI remain line-local.
 
 ## Resource amplification probes
 
