@@ -41,8 +41,8 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
     fleet.check_lock(ROOT, sources={
         "vendor/cli_args.py": ("myon-bioinformatics/cli_args", "cli_args.py"),
         "vendor/myon-bioinformatics-LICENSE": (fleet.PARENT, "LICENSE"),
-        "vendor/py_launch.cjs": (fleet.PARENT, "py_launch.cjs"),
-        "vendor/fleet_check.py": (fleet.PARENT, "fleet_check.py"),
+        "vendor/py_launch.cjs": (fleet.PARENT, "tools/py_launch.cjs"),
+        "vendor/fleet_check.py": (fleet.PARENT, "tools/fleet_check.py"),
     })
 
 

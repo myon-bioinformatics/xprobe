@@ -4,7 +4,7 @@
 `xprobe._greedy_factor_cases()`. Runtime remains standard-library-only. Lean is
 an optional verification tool, fixed by `formal/lean-toolchain`; Mathlib is not
 required. The runner and named-theorem axiom audit are shared through the
-[parent's `lean_verify.py`](https://github.com/myon-bioinformatics/myon-bioinformatics/blob/main/lean_verify.py).
+[parent's `lean_verify.py`](https://github.com/myon-bioinformatics/myon-bioinformatics/blob/main/tools/lean_verify.py).
 
 ## What the proof establishes
 
