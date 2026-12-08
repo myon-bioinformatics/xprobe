@@ -775,11 +775,10 @@ def test_resolved_calls_have_explicit_unsupported_scope_and_annotation_limits(tm
         xprobe.python_call_references(source, names="runpy.run_path", resolve_imports=1)
     with pytest.raises(TypeError, match="resolve_imports"):
         xprobe.discover_call_references(tmp_path, names="runpy.run_path", resolve_imports=1)
-    if sys.version_info >= (3, 12):
-        (tmp_path / "generic.py").write_text('def f[T](): return 1\n', encoding="utf-8")
-        report = xprobe.discover_call_references(tmp_path, names="runpy.run_path", resolve_imports=True)
-        assert report["errors"] == [{"path": "generic.py", "reason": "ValueError"}]
-        assert report["scanned"] == 0
+    (tmp_path / "generic.py").write_text('def f[T](): return 1\n', encoding="utf-8")
+    report = xprobe.discover_call_references(tmp_path, names="runpy.run_path", resolve_imports=True)
+    assert report["errors"] == [{"path": "generic.py", "reason": "ValueError"}]
+    assert report["scanned"] == 0
 
 
 @pytest.mark.parametrize("future", ["", "from __future__ import annotations\n"])
