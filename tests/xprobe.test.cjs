@@ -1,6 +1,6 @@
 "use strict";
 // Node-side smoke test for the documented entry: node vendor/py_launch.cjs --env-var XPROBE_PYTHON -- xprobe.py ARGS.
-// Needs Node 26+ and Python 3.9+ on PATH (or XPROBE_PYTHON); no npm dependencies.
+// Needs Node 26+ and Python 3.12+ on PATH (or XPROBE_PYTHON); no npm dependencies.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {spawnSync} = require("node:child_process");
