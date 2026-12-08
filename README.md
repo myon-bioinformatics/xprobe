@@ -751,19 +751,19 @@ See [cross-repository recipes, trial results and limits](docs/stdlib-discovery.m
 ## Runtime and development Python policy
 
 The standard-library runtime and development/test environments support Python
-3.11+, declared by `project.requires-python` in `pyproject.toml`. The separate
+3.12+, declared by `project.requires-python` in `pyproject.toml`. The separate
 `runtime-compatibility` CI lane executes
 behavior tests with `python -S` on Python 3.15, without installing pytest or any third-party
 package. Development/test dependencies use a committed uv lock:
 
 ```sh
-uv sync --locked --python 3.11
+uv sync --locked --python 3.12
 uv run --locked pytest
 python -S -m unittest discover -s tests -p test_xprobe.py -v
 ```
 
 `pyproject.toml` is the canonical Python floor and development dependency
-definition; legacy requirements files remain for downstream callers. The shared
+definition. The shared
 vendored launcher supports the optional YAML path. Portability analysis can still
 target Python 3.10 or other versions independently of the interpreter running
 xprobe. CI pins checkout v7.0.1,
