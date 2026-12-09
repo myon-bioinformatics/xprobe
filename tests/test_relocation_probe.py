@@ -879,10 +879,12 @@ def test_environment_key_factor_with_real_process_and_path(tmp_path, fault, cli,
     assert all(os.environ[key] == "ambient" for key in (old_key, new_key, "XPROBE_UNDECLARED"))
 
 
-@pytest.mark.parametrize("declared", [False, True])
-def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared, cli):
+@pytest.mark.parametrize("layout", ["undeclared", "coordinated", "split", "bytecode-only"])
+def test_real_process_stages_only_declared_import_dependencies(tmp_path, layout, cli):
+    import py_compile
     import sys
     from hashlib import sha256
+
     entry = (
         b"import sys\n"
         b"try:\n"
@@ -892,13 +894,25 @@ def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared, cli):
         b"    sys.exit(73)\n"
         b"print(payload)\n"
     )
-    dependency = b"payload = 'declared payload'\n"
-    originals = {"entry.py": entry, "probe_hidden_dependency.py": dependency}
+    source_name = "probe_hidden_dependency.py"
+    cache_name = "probe_hidden_dependency.pyc"
+    # A real sourceless cache can satisfy imports despite -B (which only
+    # disables bytecode writes). Its distinct payload proves which file ran.
+    seed = tmp_path / "stale_source.py"
+    seed.write_bytes(b"payload = 'cached payload'\n")
+    cache = tmp_path / cache_name
+    py_compile.compile(str(seed), cfile=str(cache), dfile=source_name, doraise=True)
+    seed.unlink()
+    originals = {"entry.py": entry, source_name: b"payload = 'declared payload'\n",
+                 cache_name: cache.read_bytes()}
     for name, data in originals.items():
-        (tmp_path / name).write_bytes(data)
+        if name != cache_name:
+            (tmp_path / name).write_bytes(data)
     files = {"entry.py": "moved/entry.py"}
-    if declared:
-        files["probe_hidden_dependency.py"] = "moved/probe_hidden_dependency.py"
+    if layout in ("coordinated", "split"):
+        files[source_name] = "moved/" + source_name if layout == "coordinated" else source_name
+    elif layout == "bytecode-only":
+        files[cache_name] = "moved/" + cache_name
     calls = []
     roots = []
 
@@ -908,8 +922,8 @@ def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared, cli):
                   for p in workspace.rglob("*") if p.is_file()}
         assert staged == {p.relative_to(workspace).as_posix()
                           for p in placements.values()}
-        # Even if the caller supplies the original directory as PYTHONPATH,
-        # the explicitly isolated interpreter must not import from it.
+        # The original source and bytecode are not importable via an ambient
+        # PYTHONPATH. Only the declared layout may satisfy the child import.
         result = cli.run_command_bytes(
             cli.Command((sys.executable, "-E", "-s", "-S", "-B",
                          str(placements["entry.py"]))),
@@ -917,27 +931,36 @@ def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared, cli):
             stdin=b"", timeout=10, max_output_bytes=4096, allowed_codes=(0, 73),
         )
         calls.append((result.returncode, result.stdout, result.stderr))
+        assert {p.relative_to(workspace).as_posix()
+                for p in workspace.rglob("*") if p.is_file()} == staged
         if result.returncode == 73:
             raise ModuleNotFoundError("probe_hidden_dependency")
         return result.stdout
 
     report = relocation_probe(tmp_path, files, observe=observe)
-    if declared:
-        assert len(calls) == 2
-        assert calls[0][1] in (b"declared payload\n", b"declared payload\r\n")
-        assert calls == [(0, calls[0][1], b"")] * 2
-        assert report["status"] == "pass", report
-        assert report["candidate_attempted"]
-        assert report["baseline_sha256"] == report["relocated_sha256"] == sha256(calls[0][1]).hexdigest()
-        assert report["mutation_plan"]["relative_paths_changed"] == 2
-    else:
+    expected = {
+        "undeclared": ("baseline_failed", 1, 1),
+        "coordinated": ("pass", 2, 2),
+        "split": ("relocated_failed", 2, 1),
+        "bytecode-only": ("pass", 2, 2),
+    }
+    status, attempts, moved = expected[layout]
+    assert report["status"] == status, report
+    assert report["candidate_attempted"] is (attempts == 2)
+    assert report["mutation_plan"]["relative_paths_changed"] == moved
+    assert len(calls) == len(roots) == attempts
+    if layout == "undeclared":
         assert calls == [(73, b"", b"")]
-        assert report["status"] == "baseline_failed", report
-        assert report["error_type"] == "ModuleNotFoundError"
-        assert not report["candidate_attempted"]
         assert report["baseline_sha256"] is None
-        assert report["relocated_sha256"] is None
-    assert len(roots) == (2 if declared else 1)
+    else:
+        payload = b"cached payload" if layout == "bytecode-only" else b"declared payload"
+        baseline = calls[0][1]
+        assert baseline in (payload + b"\n", payload + b"\r\n")
+        assert calls[0] == (0, baseline, b"")
+        assert report["baseline_sha256"] == sha256(baseline).hexdigest()
+        assert calls[1] == ((0, baseline, b"") if status == "pass" else (73, b"", b""))
+    assert report["error_type"] == (None if status == "pass" else "ModuleNotFoundError")
+    assert report["relocated_sha256"] == (report["baseline_sha256"] if status == "pass" else None)
     assert all(not root.exists() for root in roots)
     assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
     assert not (tmp_path / "moved").exists()
