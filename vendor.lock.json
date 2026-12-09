@@ -36,6 +36,15 @@
       "destination": "vendor/cli_args.py",
       "blob_sha": "6e8fff4b190d98e3148daf7856ea67004bd26994",
       "sha256": "b9f957334de82034d4d11407eb20523bd0242fdac6215aaacd6c4435254b622f"
+    },
+    {
+      "repository": "myon-bioinformatics/myon-bioinformatics",
+      "ref": "main",
+      "commit": "f5d7f92534dbd88715c96457129fde23ab1c7ab6",
+      "source": "tests/fixtures/lean/lean-toolchain",
+      "destination": "formal/lean-toolchain",
+      "blob_sha": "00f848359b1cdaf7c12cd6b7acc5b4364752e154",
+      "sha256": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a"
     }
   ]
 }
