@@ -94,6 +94,22 @@ removed from both the searched view and a literal pattern. Regex flags are not
 implicitly enabled: use `(?m)` for line anchors or `(?s)` for a dot that includes
 newlines. The default, `search_files`, and the CLI remain line-local.
 
+## Paired timing samples
+
+`planned_order(methods, turn)` returns the requested permutation in a repeating
+cycle of distinct nonblank method names. Each method occupies each position
+equally over a complete cycle, without retaining all permutations.
+
+`measure_sample(sample_id, order, calls)` runs each declared callable once
+through `timed_call`, in the supplied order, returning
+`({"id": sample_id, "order": [...], "ns": {...}}, results)`.
+The caller prepares inputs, checks all results, controls process isolation
+and decides the number of samples. Exceptions propagate; raw observations
+are not a speed verdict. Use SakAnalytics' `paired_sample_summary` for
+paired statistics rather than duplicating them here. This protocol is
+relocated from SSIS's benchmark evaluation adapter; no scientific dependency
+is added to xprobe.
+
 ## Resource amplification probes
 
 `resource_probe(call, *, check, input_bytes, max_peak_bytes, timing_repeats=0)`
