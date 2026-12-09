@@ -9,6 +9,7 @@ from pathlib import Path
 
 __version__ = "0.4.0"
 __all__ = ["search_text", "search_files", "boundary_cases", "run_cases", "timed_call", "resource_probe",
+           "planned_order", "measure_sample",
            "inspect_text", "inspect_environment", "scan_config",
            "known_bad_cases", "generate_cases", "corpus_to_json",
            "corpus_from_json", "merge_cases", "cases_from_junit", "main",
@@ -1799,6 +1800,52 @@ def timed_call(call):
     if tracemalloc.is_tracing():
         raise RuntimeError("workload started tracemalloc during timing")
     return result, elapsed
+
+
+
+def _benchmark_methods(methods):
+    if (not isinstance(methods, (list, tuple)) or not methods
+            or any(type(name) is not str or not name.strip() for name in methods)
+            or len(set(methods)) != len(methods)):
+        raise ValueError("methods must be a nonempty sequence of distinct nonblank names")
+    return tuple(methods)
+
+
+def planned_order(methods, turn):
+    """Cycle permutations in declaration order without materializing them."""
+    from math import factorial
+
+    pool = list(_benchmark_methods(methods))
+    if type(turn) is not int or turn < 0:
+        raise ValueError("turn must be a nonnegative integer")
+    block = factorial(len(pool))
+    index = turn % block
+    order = []
+    while pool:
+        block //= len(pool)
+        position, index = divmod(index, block)
+        order.append(pool.pop(position))
+    return tuple(order)
+
+
+def measure_sample(sample_id, order, calls):
+    """Measure each declared callable once, retaining raw order and durations.
+
+    Inputs, isolation, semantic comparison and paired statistics belong to the
+    caller. Errors propagate; no retries, hidden warm-up or imputed timings.
+    """
+    from collections.abc import Mapping
+
+    if type(sample_id) is not str or not sample_id.strip():
+        raise ValueError("sample ID must be nonblank text")
+    order = _benchmark_methods(order)
+    if (not isinstance(calls, Mapping) or set(order) != set(calls)
+            or any(not callable(calls[name]) for name in order)):
+        raise ValueError("order must contain each declared callable exactly once")
+    results, durations = {}, {}
+    for method in order:
+        results[method], durations[method] = timed_call(calls[method])
+    return {"id": sample_id, "order": list(order), "ns": durations}, results
 
 
 def resource_probe(call, *, check, input_bytes, max_peak_bytes, timing_repeats=0):
