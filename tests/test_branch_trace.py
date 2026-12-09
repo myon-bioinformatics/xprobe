@@ -1,5 +1,5 @@
 """Branch-trace provider contracts: actual CPython opcodes and CLI receipts."""
-import dis, subprocess
+import dis, json, subprocess
 from pathlib import Path
 
 from scripts.branch_trace import BranchTrace, read_trace, static_arcs, trace_command
@@ -48,3 +48,53 @@ def test_trace_cli_declares_arguments_and_rejects_invalid_targets(tmp_path):
     invalid = subprocess.run([sys.executable, "-S", str(entry), str(dest), '{}', 'unused.py'],
                              capture_output=True, text=True)
     assert invalid.returncode == 2 and not dest.exists()
+
+
+def test_frame_entries_distinguish_ordinary_calls_and_resumptions(tmp_path):
+    path = str((tmp_path / "sample.py").resolve())
+    source = (
+        "def ordinary():\n    return 1\n"
+        "def stream():\n    yield 1\n    yield 2\n"
+        "class Sample:\n    value = ordinary()\n"
+        "ordinary()\nordinary()\nlist(stream())\n"
+    )
+    code = compile(source, path, "exec")
+    assert BranchTrace([path]).entries is None
+    trace = BranchTrace([path], count_entries=True)
+    trace.start()
+    try:
+        exec(code, {})
+    finally:
+        trace.stop()
+    assert trace.entries[path] == {
+        "function": {"1:ordinary": 3},
+        "resumable": {"3:stream": 3},
+    }
+    assert trace.lines[path]
+
+
+def test_entry_receipt_is_opt_in_and_separate_from_branch_receipt(tmp_path):
+    path = tmp_path / "sample.py"
+    path.write_text("def f():\n    return 2\nf()\nf()\n", encoding="utf-8")
+    dest = tmp_path / "trace.json"
+    entries = tmp_path / "entries.json"
+    result = subprocess.run(
+        trace_command(str(path), dest, [str(path)], entry_counts=entries),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    lines, arcs = read_trace(dest)[str(path.resolve())]
+    assert lines and not arcs
+    receipt = json.loads(entries.read_text(encoding="utf-8"))
+    assert receipt == {
+        "basis": "cpython_trace_call_events",
+        "scope": "current_thread",
+        "outcome": "returned",
+        "entries": {str(path.resolve()): {"function": {"1:f": 2}, "resumable": {}}},
+    }
+    invalid = subprocess.run(
+        trace_command(str(path), dest, [str(path)], entry_counts=dest),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert invalid.returncode == 2
+    assert read_trace(dest)[str(path.resolve())] == (lines, arcs)

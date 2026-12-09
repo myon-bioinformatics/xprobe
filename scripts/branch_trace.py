@@ -1,5 +1,6 @@
 """Stdlib-only CPython branch measurement for tests and their CLI subprocesses."""
-import argparse, dis, json, os, runpy, sys
+import argparse, dis, inspect, json, os, runpy, sys
+from collections import Counter
 from functools import cache
 from pathlib import Path
 from types import CodeType
@@ -54,9 +55,14 @@ _realpath = cache(os.path.realpath)
 
 
 class BranchTrace:
-    def __init__(self, targets):
+    def __init__(self, targets, *, count_entries=False):
         self.lines = {_realpath(path): set() for path in targets}
         self.arcs = {path: set() for path in self.lines}
+        # A set of lines proves presence, not multiplicity. Count only when
+        # requested, in the same trace pass. A resumed generator/coroutine
+        # raises a CPython "call" trace event too; never count it as a new call.
+        self.entries = ({path: {"function": Counter(), "resumable": Counter()}
+                         for path in self.lines} if count_entries else None)
 
     def start(self):
         self.previous = sys.gettrace()
@@ -78,6 +84,9 @@ class BranchTrace:
         frame.f_trace_opcodes = True
         code = frame.f_code
         ident = identity(code)
+        if self.entries is not None and event == "call" and code.co_flags & inspect.CO_OPTIMIZED:
+            resumable = code.co_flags & (inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR)
+            self.entries[path]["resumable" if resumable else "function"][ident] += 1
         pending = None
 
         def record(frame, event, arg):
@@ -101,8 +110,9 @@ class BranchTrace:
         return record
 
 
-def trace_command(script, dest, targets, *args):
-    return [sys.executable, "-S", __file__, str(dest), json.dumps(targets), str(script), *args]
+def trace_command(script, dest, targets, *args, entry_counts=None):
+    options = [] if entry_counts is None else [f"--entry-counts={entry_counts}"]
+    return [sys.executable, "-S", __file__, *options, str(dest), json.dumps(targets), str(script), *args]
 
 
 def read_trace(dest):
@@ -112,6 +122,7 @@ def read_trace(dest):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--entry-counts", type=Path, help="optional local JSON receipt of Python frame entries")
     parser.add_argument("dest", type=Path, help="trace receipt JSON path")
     parser.add_argument("targets", type=json.loads, help="JSON array of target source paths")
     parser.add_argument("script", help="Python script to execute")
@@ -119,9 +130,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not isinstance(args.targets, list) or not all(isinstance(path, str) for path in args.targets):
         parser.error("targets must be a JSON array of paths")
+    if args.entry_counts is not None and args.entry_counts.resolve() == args.dest.resolve():
+        parser.error("entry-counts and branch trace destinations must be distinct")
     sys.argv = [args.script, *args.args]
     sys.path[0] = os.getcwd()
-    trace = BranchTrace(args.targets)
+    trace = BranchTrace(args.targets, count_entries=args.entry_counts is not None)
     trace.start()
     try:
         runpy.run_path(args.script, run_name="__main__")
@@ -129,6 +142,14 @@ def main(argv=None):
         trace.stop()
         data = {p: (sorted(trace.lines[p]), sorted(trace.arcs[p])) for p in trace.lines}
         args.dest.write_text(json.dumps(data), encoding="utf-8")
+        if args.entry_counts is not None:
+            # Scope is explicit: no C functions, module/class bodies, other
+            # threads, child processes, or activity outside this trace.
+            # A raised exception (including SystemExit) is not a normal return.
+            receipt = {"basis": "cpython_trace_call_events", "scope": "current_thread",
+                       "outcome": "returned" if sys.exc_info()[0] is None else "raised",
+                       "entries": trace.entries}
+            args.entry_counts.write_text(json.dumps(receipt, sort_keys=True), encoding="utf-8")
     return 0
 
 
