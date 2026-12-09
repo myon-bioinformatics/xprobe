@@ -1,9 +1,24 @@
 """Relocation probes compare real, separately staged file layouts."""
+import os
 from pathlib import Path
 
 import pytest
 
 from xprobe import relocation_probe
+
+
+@pytest.fixture(scope="module")
+def cli():
+    from scripts.xprobe_support import load_vendored
+
+    return load_vendored("xprobe_cli_args", "vendor/cli_args.py")
+
+
+def _isolated_environment(cli, workspace, **extra):
+    """Test policy: only OS essentials, staged home/temp paths and declared inputs."""
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+    env.update({key: str(workspace) for key in ("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
+    return cli.build_env({**env, **extra}, inherit=False)
 
 
 def source(tmp_path):
@@ -296,11 +311,8 @@ def test_name_mutation_preserves_supported_newlines(newline):
     assert rename_python_names(data, {"x": "renamed"}) == data.replace(b"x", b"renamed")
 
 
-def test_relocation_renames_file_function_class_and_instance(tmp_path):
+def test_relocation_renames_file_function_class_and_instance(tmp_path, cli):
     import sys
-    from scripts.xprobe_support import load_vendored
-
-    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     original = b"def calculate():\n    return 42\nclass Worker:\n    pass\ninstance = Worker()\n"
     caller = b"from provider import calculate, Worker, instance\nprint(calculate(), isinstance(instance, Worker))\n"
     (tmp_path / "provider.py").write_bytes(original)
@@ -308,8 +320,9 @@ def test_relocation_renames_file_function_class_and_instance(tmp_path):
 
     def observe(workspace, placements):
         result = cli.run_command_bytes(
-            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["caller.py"]))),
-            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096,
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["caller.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=10, max_output_bytes=4096,
         )
         return result.stdout
 
@@ -356,11 +369,8 @@ def test_combined_mutated_byte_limit(tmp_path):
                          python_renames={"a.py": {"a": "long"}})
 
 
-def test_deletion_trial_detects_real_consumer_dependencies(tmp_path):
+def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli):
     import sys
-    from scripts.xprobe_support import load_vendored
-
-    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     files = dict.fromkeys(("canonical.py", "legacy.py", "consumer.py"))
     files = {name: name for name in files}
     originals = {
@@ -378,8 +388,9 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path):
             assert "legacy.py" not in placements
             assert not (workspace / "legacy.py").exists()
         return cli.run_command_bytes(
-            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["consumer.py"]))),
-            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096,
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["consumer.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=10, max_output_bytes=4096,
         ).stdout
 
     result = relocation_probe(tmp_path, files, observe=observe, delete_files=["legacy.py"])
@@ -585,19 +596,17 @@ def test_scoped_rename_rejects_unresolved_or_unsupported_bindings(data, scope):
         rename_python_names(data, {"old": "new"}, scope=scope)
 
 
-def test_scoped_relocation_probes_behavior_and_stale_dynamic_name(tmp_path):
+def test_scoped_relocation_probes_behavior_and_stale_dynamic_name(tmp_path, cli):
     import sys
-    from scripts.xprobe_support import load_vendored
-
-    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     path = tmp_path / "tool.py"
     source = b"def f():\n old = 42\n return old\ndef g():\n old = 7\n return old\nprint(f(), g())\n"
     path.write_bytes(source)
 
     def observe(workspace, placements):
         return cli.run_command_bytes(
-            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["tool.py"]))),
-            cwd=workspace, stdin=b"", timeout=10, max_output_bytes=4096,
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["tool.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=10, max_output_bytes=4096,
         ).stdout
 
     options = {"python_renames": {"tool.py": {"old": "probe_local"}},
@@ -676,13 +685,9 @@ def test_mutation_receipt_does_not_claim_candidate_after_baseline_failure(tmp_pa
     assert report["relocated_sha256"] is None
     assert len(calls) == 1 and not calls[0].exists()
 
-def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_path):
-    import os
+def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_path, cli):
     import sys
     from xprobe import relocation_factor_cases
-    from scripts.xprobe_support import load_vendored
-
-    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     originals = {
         "provider.py": b"def calculate(): return 42\n",
         "caller.py": (b"import provider\nfrom pathlib import Path\nimport sys\n"
@@ -705,12 +710,10 @@ def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_pat
     assert sample["selected_count"] == 4
 
     def observe(workspace, placements):
-        env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
-        env.update({key: str(workspace) for key in ("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
         asset = placements["input.txt"].relative_to(workspace).as_posix()
         result = cli.run_command_bytes(
-            cli.Command((sys.executable, "-E", "-s", "-S", str(placements["caller.py"]), asset)),
-            cwd=workspace, env=cli.build_env(env, inherit=False),
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["caller.py"]), asset)),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
             stdin=b"", timeout=10, max_output_bytes=4096)
         return result.stdout
 
@@ -788,21 +791,20 @@ def test_relocation_factor_plan_rejects_invalid_declarations(ids, options):
         relocation_factor_cases(ids, **options)
 
 @pytest.mark.parametrize("fault", [None, "environment", "cwd"])
-def test_environment_key_factor_with_real_process_and_path(tmp_path, fault):
-    import os
+def test_environment_key_factor_with_real_process_and_path(tmp_path, fault, cli, monkeypatch):
     import sys
     from hashlib import sha256
     from xprobe import relocation_factor_cases
-    from scripts.xprobe_support import load_vendored
-
-    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     old_key, new_key = "XPROBE_ENV_ORIGINAL", "XPROBE_ENV_MUTATED"
+    for key in (old_key, new_key, "XPROBE_UNDECLARED"):
+        monkeypatch.setenv(key, "ambient")
     # The argument is the explicit contract. A literal old key is an
     # injected violation, not a change to the caller's public arguments.
     access = repr(old_key) if fault == "environment" else "sys.argv[1]"
     asset_access = repr("payload.txt") if fault == "cwd" else "sys.argv[2]"
     data = (
         "import os, sys\nfrom pathlib import Path\n"
+        "if 'XPROBE_UNDECLARED' in os.environ: sys.exit(75)\n"
         "try:\n"
         f"    value = os.environ[{access}]\n"
         "except KeyError:\n"
@@ -830,10 +832,7 @@ def test_environment_key_factor_with_real_process_and_path(tmp_path, fault):
             candidate = bool(roots)
             roots.append(workspace)
             key = new_key if candidate and "environment" in factors else old_key
-            env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
-            env.update({k: str(workspace) for k in ("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
-            env[key] = "payload"
-            env = cli.build_env(env, inherit=False)
+            env = _isolated_environment(cli, workspace, **{key: "payload"})
             assert (old_key in env, new_key in env) == (key == old_key, key == new_key)
             cwd = workspace
             if candidate and "cwd" in factors:
@@ -877,16 +876,13 @@ def test_environment_key_factor_with_real_process_and_path(tmp_path, fault):
         assert all(not root.exists() for root in roots)
     assert not (tmp_path / "moved").exists()
     assert not (tmp_path / "other cwd").exists()
+    assert all(os.environ[key] == "ambient" for key in (old_key, new_key, "XPROBE_UNDECLARED"))
 
 
 @pytest.mark.parametrize("declared", [False, True])
-def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared):
-    import os
+def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared, cli):
     import sys
     from hashlib import sha256
-    from scripts.xprobe_support import load_vendored
-
-    cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
     entry = (
         b"import sys\n"
         b"try:\n"
@@ -912,15 +908,12 @@ def test_real_process_undeclared_sibling_is_not_staged(tmp_path, declared):
                   for p in workspace.rglob("*") if p.is_file()}
         assert staged == {p.relative_to(workspace).as_posix()
                           for p in placements.values()}
-        env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
-        env.update({k: str(workspace) for k in ("HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR")})
         # Even if the caller supplies the original directory as PYTHONPATH,
         # the explicitly isolated interpreter must not import from it.
-        env["PYTHONPATH"] = str(tmp_path)
         result = cli.run_command_bytes(
             cli.Command((sys.executable, "-E", "-s", "-S", "-B",
                          str(placements["entry.py"]))),
-            cwd=workspace, env=cli.build_env(env, inherit=False),
+            cwd=workspace, env=_isolated_environment(cli, workspace, PYTHONPATH=str(tmp_path)),
             stdin=b"", timeout=10, max_output_bytes=4096, allowed_codes=(0, 73),
         )
         calls.append((result.returncode, result.stdout, result.stderr))
