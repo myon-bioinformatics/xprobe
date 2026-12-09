@@ -1,10 +1,10 @@
-"""Relocation probes compare real, separately staged file layouts."""
+"""Relocation and mutation validity, including real separately staged file layouts."""
 import os
 from pathlib import Path
 
 import pytest
 
-from xprobe import relocation_probe
+from xprobe import python_ast_mutation_catalog, relocation_probe
 
 
 @pytest.fixture(scope="module")
@@ -981,3 +981,76 @@ def test_real_process_stages_only_declared_import_dependencies(tmp_path, layout,
     assert all(not root.exists() for root in roots)
     assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
     assert not (tmp_path / "moved").exists()
+
+
+def test_ast_mutation_catalog_preserves_postorder_and_single_site_contract():
+    import ast
+
+    source = '''"""module doc"""
+def f(a):
+    """function doc"""
+    if __name__ == "__main__":
+        return 0
+    if not (a == "日本語"):
+        return 1
+    return ""
+'''
+    replacements = [
+        ('"function doc"', '"function doX"'),
+        ("return 0", "return 1"),
+        ('"日本語"', '"日本X"'),
+        ('a == "日本語"', 'a != "日本語"'),
+        ('not (a == "日本語")', '(a == "日本語")'),
+        ("        return 1\n", "        return 2\n"),
+        ('return ""', 'return "X"'),
+    ]
+    result = python_ast_mutation_catalog(source)
+    kinds = ["constant", "return", "constant", "compare", "not", "return", "constant"]
+    assert result["schema"] == "xprobe.python-ast-mutations/1"
+    assert result["kinds"] == kinds and result["equivalent"] == 0
+    assert [row["name"] for row in result["mutants"]] == [
+        f"{kind}-{i}" for i, kind in enumerate(kinds)]
+    assert [row["index"] for row in result["mutants"]] == list(range(len(kinds)))
+    for row, (before, after) in zip(result["mutants"], replacements):
+        compile(row["source"], "<positive>", "exec", dont_inherit=True)
+        assert ast.dump(ast.parse(row["source"])) == ast.dump(ast.parse(source.replace(before, after, 1)))
+    assert result == python_ast_mutation_catalog(source)
+
+
+def test_ast_mutation_catalog_exact_fault_rules_and_limits():
+    import ast
+
+    source = "def f(a, b):\n    return a is b\n"
+    result = python_ast_mutation_catalog(source)
+    assert result["kinds"] == ["compare"]
+    assert ast.dump(ast.parse(result["mutants"][0]["source"])) == ast.dump(
+        ast.parse(source.replace(" is ", " is not ")))
+    assert python_ast_mutation_catalog('"""only module doc"""\n')["mutants"] == []
+    assert python_ast_mutation_catalog("def f():\n    return True\n")["mutants"][0]["source"].endswith("return 2\n")
+    assert python_ast_mutation_catalog("if not __name__ == '__main__':\n    pass\n")["kinds"] == []
+    for kwargs in ({"max_bytes": 1}, {"max_candidates": 1}, {"max_output_bytes": 1}):
+        with pytest.raises(ValueError, match="limit"):
+            python_ast_mutation_catalog('a = "X"\nb = "Y"\n', **kwargs)
+    with pytest.raises(SyntaxError):
+        python_ast_mutation_catalog("def :")
+
+
+@pytest.mark.parametrize("source", [
+    "return 1\n",
+    "def f(a, a):\n    return 1\n",
+    "def f():\n    nonlocal missing\n    return 1\n",
+    "break\n",
+])
+def test_ast_mutation_catalog_rejects_compiler_invalid_source(source):
+    import ast
+
+    ast.parse(source)
+    with pytest.raises(SyntaxError):
+        python_ast_mutation_catalog(source)
+
+
+def test_ast_mutation_catalog_rejects_compiler_invalid_candidate():
+    source = 'match value:\n    case {"a": _, "X": _}:\n        pass\n'
+    compile(source, "<source>", "exec", dont_inherit=True)
+    with pytest.raises(ValueError, match="constant-0 does not compile"):
+        python_ast_mutation_catalog(source)
