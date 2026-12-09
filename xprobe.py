@@ -2001,6 +2001,9 @@ def python_ast_mutation_catalog(source, *, max_bytes=1_000_000,
     module docstring and __main__ guard comparisons/not. Other docstrings
     remain candidates. The source is parsed once for site discovery, not once
     per candidate. Equivalent means equal reparsed AST, not semantic equivalence.
+    Source and every emitted candidate must compile without execution. An
+    invalid source raises SyntaxError; an invalid candidate rejects the entire
+    catalog with its site ID, not a partially successful mutation inventory.
     Limits fail closed; callers own execution, scoring and test isolation.
     """
     if not isinstance(source, str):
@@ -2011,6 +2014,7 @@ def python_ast_mutation_catalog(source, *, max_bytes=1_000_000,
     if len(source.encode("utf-8")) > max_bytes:
         raise ValueError("source exceeds byte limit")
     tree = ast.parse(source)
+    compile(tree, "<xprobe-ast-source>", "exec", dont_inherit=True)
     doc = tree.body[0].value if tree.body and isinstance(tree.body[0], ast.Expr) else None
     flips = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.In: ast.NotIn,
              ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
@@ -2070,7 +2074,12 @@ def python_ast_mutation_catalog(source, *, max_bytes=1_000_000,
         output_bytes += len(changed.encode("utf-8"))
         if output_bytes > max_output_bytes:
             raise ValueError("mutation output byte limit exceeded")
-        if ast.dump(ast.parse(changed), include_attributes=False) == original:
+        try:
+            reparsed = ast.parse(changed)
+            compile(reparsed, "<xprobe-ast-candidate>", "exec", dont_inherit=True)
+        except SyntaxError as exc:
+            raise ValueError(f"mutation {kind}-{index} does not compile") from exc
+        if ast.dump(reparsed, include_attributes=False) == original:
             equivalent += 1
         else:
             mutants.append({"name": f"{kind}-{index}", "kind": kind,
