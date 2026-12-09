@@ -652,12 +652,27 @@ def test_mutation_receipt_counts_prepared_snapshot(tmp_path, case, paths, conten
     calls = []
 
     def observe(workspace, placements):
-        calls.append((workspace, placements["tool.py"].read_bytes(), len(placements)))
+        path = placements["tool.py"]
+        calls.append((workspace, path.read_bytes(), len(placements),
+                      path.relative_to(workspace).as_posix()))
+        if len(calls) == 1:
+            # A trusted observer can reuse or clear its original configuration.
+            # This must not change the already prepared candidate or its receipt.
+            layout.clear()
+            for value in options.values():
+                value.clear()
         return b"same"
 
     report = relocation_probe(tmp_path, layout, observe=observe, **options)
     assert report["status"] == "pass"
+    assert report["files"] == 2
     assert report["candidate_attempted"] is True
+    if case in ("name-only", "combined"):
+        assert report["renamed_files"] == report["rename_rules"] == 1
+    if case == "delete-file":
+        assert report["deleted_files"] == ["extra.txt"]
+    if case == "delete-definition":
+        assert report["deleted_definitions"] == {"tool.py": ["old"]}
     assert report["mutation_plan"] == {
         "workspace_root_changed": True, "relative_paths_changed": paths,
         "contents_changed": contents, "files_removed": removed,
@@ -665,7 +680,9 @@ def test_mutation_receipt_counts_prepared_snapshot(tmp_path, case, paths, conten
     assert len(calls) == 2 and calls[0][0] != calls[1][0]
     assert (calls[0][1] != calls[1][1]) == bool(contents)
     assert calls[0][2] - calls[1][2] == removed
-    assert not any(root.exists() for root, _, _ in calls)
+    assert calls[0][3] == "tool.py"
+    assert calls[1][3] == ("moved/tool.py" if paths else "tool.py")
+    assert not any(root.exists() for root, _, _, _ in calls)
     assert (tmp_path / "tool.py").read_bytes() == original
     assert (tmp_path / "extra.txt").read_bytes() == b"extra"
 
