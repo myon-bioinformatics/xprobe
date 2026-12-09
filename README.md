@@ -286,7 +286,10 @@ logical not, string-tail changes and integer-return increments in deterministic
 postorder. Module docstrings and `__main__` guard comparisons/not are excluded.
 It returns candidate kinds, indexed mutant source texts and a count of equivalent
 reparsed ASTs. Empty string mutation is explicit. Source, candidate and aggregate
-output bounds fail closed. This is generation only: it does not run tests,
+output bounds fail closed. The source and every candidate must compile without
+execution. Invalid source raises SyntaxError; a compiler-invalid mutation rejects
+the catalog with the site ID instead of counting it as a detected fault.
+This is generation only: it does not run tests,
 measure detection or claim semantic equivalence. Use the caller's existing
 acceptance suite and preserve its baseline and execution evidence.
 

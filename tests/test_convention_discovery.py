@@ -1272,6 +1272,7 @@ def f(a):
         f"{kind}-{i}" for i, kind in enumerate(kinds)]
     assert [row["index"] for row in result["mutants"]] == list(range(len(kinds)))
     for row, (before, after) in zip(result["mutants"], replacements):
+        compile(row["source"], "<positive>", "exec", dont_inherit=True)
         assert ast.dump(ast.parse(row["source"])) == ast.dump(ast.parse(source.replace(before, after, 1)))
     assert result == xprobe.python_ast_mutation_catalog(source)
 
@@ -1292,6 +1293,27 @@ def test_ast_mutation_catalog_exact_fault_rules_and_limits():
             xprobe.python_ast_mutation_catalog('a = "X"\nb = "Y"\n', **kwargs)
     with pytest.raises(SyntaxError):
         xprobe.python_ast_mutation_catalog("def :")
+
+
+@pytest.mark.parametrize("source", [
+    "return 1\n",
+    "def f(a, a):\n    return 1\n",
+    "def f():\n    nonlocal missing\n    return 1\n",
+    "break\n",
+])
+def test_ast_mutation_catalog_rejects_compiler_invalid_source(source):
+    import ast
+
+    ast.parse(source)
+    with pytest.raises(SyntaxError):
+        xprobe.python_ast_mutation_catalog(source)
+
+
+def test_ast_mutation_catalog_rejects_compiler_invalid_candidate():
+    source = 'match value:\n    case {"a": _, "X": _}:\n        pass\n'
+    compile(source, "<source>", "exec", dont_inherit=True)
+    with pytest.raises(ValueError, match="constant-0 does not compile"):
+        xprobe.python_ast_mutation_catalog(source)
 
 
 def test_overlapping_reference_sites_cannot_hide_a_survivor():
