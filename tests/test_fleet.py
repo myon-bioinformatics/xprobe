@@ -22,6 +22,7 @@ ACCEPTED = {
     "vendor/cli_args.py",
     "vendor/py_launch.cjs",
     "vendor/fleet_check.py",
+    "AGENTS.md",  # 📜 the parent's canonical template
 }  # 🔁 locked destinations; they follow main
 TOOL, ENV_VAR = "xprobe.py", "XPROBE_PYTHON"
 CASES = [{"id": "help", "args": ["--help"], "rc": 0}, {"id": "bogus", "args": ["--bogus"], "rc": 2}, {"id": "hidden-rules", "args": ["--hidden-rules"], "rc": 0}, {"id": "hidden-text", "args": ["--hidden-text", "--root", "LICENSE"], "rc": 0}, {"id": "strip-missing", "args": ["--strip-hidden", "no-such-file"], "rc": 2}]
@@ -43,6 +44,7 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
         "vendor/myon-bioinformatics-LICENSE": (fleet.PARENT, "LICENSE"),
         "vendor/py_launch.cjs": (fleet.PARENT, "tools/py_launch.cjs"),
         "vendor/fleet_check.py": (fleet.PARENT, "tools/fleet_check.py"),
+        "AGENTS.md": (fleet.PARENT, "templates/AGENTS.md"),
         "formal/lean-toolchain": (fleet.PARENT, "tests/fixtures/lean/lean-toolchain"),
     })
 
