@@ -44,7 +44,7 @@ def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
         "vendor/myon-bioinformatics-LICENSE": (fleet.PARENT, "LICENSE"),
         "vendor/py_launch.cjs": (fleet.PARENT, "tools/py_launch.cjs"),
         "vendor/fleet_check.py": (fleet.PARENT, "tools/fleet_check.py"),
-        "AGENTS.md": (fleet.PARENT, "templates/AGENTS.md"),
+        "AGENTS.md": (fleet.PARENT, "templates/agents/xprobe.md"),
         "formal/lean-toolchain": (fleet.PARENT, "tests/fixtures/lean/lean-toolchain"),
     })
 
