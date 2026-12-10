@@ -913,8 +913,9 @@ actual execution, mutation coverage and observed results remain separate.
 #### Deletion mutation (removal of a redundant provider)
 
 Use the same `relocation_probe` with an identity layout to compare a known
-working baseline against a candidate with deliberately removed files or
-unique top-level Python function/async function/class definitions. For example:
+working baseline against a candidate with deliberately removed files,
+unique top-level Python function/async function/class definitions, or
+single-binding ordinary top-level imports. For example:
 
 ```python
 report = relocation_probe(
@@ -930,11 +931,18 @@ For a symbol trial instead, supply
 `python_deletions={"legacy.py": ["old_function", "OldClass"]}` and omit
 `delete_files`. Only declared original names may be removed; there are no
 implicit aliases, recursive discovery or source-tree writes. The remaining
-AST is checked before running the observer. Do not mix removal with
+AST is checked before running the observer. For an import trial, supply
+`python_import_deletions={"consumer.py": ["calculate"]}` to remove a unique
+single-binding top-level import by its local name (including an explicit
+alias). Grouped, star, future, nested or ambiguous import sites are rejected;
+no remaining statement may change. Imports and definitions can be selected
+together, but a batch result is not individual causality.
+Do not mix removal with
 relocation/renaming in one trial. Multiple removals in one trial establish
 only a batch result, not individual causality.
 
-The report is `xprobe-deletion/1` with explicit removed paths/definitions,
+The report is `xprobe-deletion/1` with explicit removed paths/definitions
+(and `deleted_imports` for an import trial),
 `baseline_sha256`, `candidate_sha256`, and status. `baseline_failed` is
 inconclusive; `deletion_failed` is an observed execution regression;
 `output_changed` indicates semantic/output drift. A `pass` means the

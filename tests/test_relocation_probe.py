@@ -602,6 +602,83 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli):
     assert all(not root.exists() for root in roots)
 
 
+@pytest.mark.parametrize("consumer, status", [
+    ("print(42)\n", "pass"),
+    ("print(calculate())\n", "deletion_failed"),
+    ("print('calculate' in globals())\n", "output_changed"),
+])
+def test_import_deletion_observes_real_consumer(tmp_path, cli, consumer, status):
+    import sys
+
+    originals = {
+        "canonical.py": b"def calculate(): return 42\n",
+        "consumer.py": ("from canonical import calculate\n" + consumer).encode(),
+    }
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+    roots = []
+
+    def observe(workspace, placements):
+        roots.append(workspace)
+        return cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["consumer.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=10, max_output_bytes=4096,
+        ).stdout
+
+    result = relocation_probe(tmp_path, {name: name for name in originals},
+                              observe=observe, python_import_deletions={"consumer.py": ["calculate"]})
+    assert result["status"] == status
+    assert result["deleted_imports"] == {"consumer.py": ["calculate"]}
+    assert result["mutation_plan"]["contents_changed"] == 1
+    assert result["mutation_plan"]["files_removed"] == 0
+    assert result["candidate_attempted"] and len(roots) == 2
+    assert all(not root.exists() for root in roots)
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+    assert (result["candidate_sha256"] == result["baseline_sha256"]) == (status == "pass")
+    if status == "deletion_failed":
+        assert result["candidate_sha256"] is None
+        assert result["error_type"] == "CalledProcessError"
+
+
+@pytest.mark.parametrize("data, binding", [
+    (b"import os, sys\n", "os"),
+    (b"import os\nimport os.path\n", "os"),
+    (b"from __future__ import annotations\n", "annotations"),
+    (b"from os import *\n", "path"),
+    (b"if True:\n    import os\n", "os"),
+    (b"import os; value = 1\n", "os"),
+])
+def test_import_deletion_rejects_unsupported_sites_before_observation(tmp_path, data, binding):
+    path = tmp_path / "entry.py"
+    path.write_bytes(data)
+    with pytest.raises(ValueError):
+        relocation_probe(tmp_path, {"entry.py": "entry.py"},
+                         observe=lambda *_: pytest.fail("invalid plan ran"),
+                         python_import_deletions={"entry.py": [binding]})
+    assert path.read_bytes() == data
+
+
+def test_import_deletion_reuses_statement_mutation_with_definition(tmp_path):
+    path = tmp_path / "entry.py"
+    original = b"import os.path as path\r\nfrom os import (\r\n    getcwd as cwd,\r\n)\r\ndef unused(): pass\r\nvalue = 42\r\n"
+    path.write_bytes(original)
+    seen = []
+
+    def observe(root, placements):
+        seen.append(placements["entry.py"].read_bytes())
+        return b"same"
+
+    result = relocation_probe(tmp_path, {"entry.py": "entry.py"}, observe=observe,
+                              python_import_deletions={"entry.py": ["path", "cwd"]},
+                              python_deletions={"entry.py": ["unused"]})
+    assert result["status"] == "pass"
+    assert result["deleted_imports"] == {"entry.py": ["cwd", "path"]}
+    assert result["deleted_definitions"] == {"entry.py": ["unused"]}
+    assert seen == [original, b"\r\n" * 5 + b"value = 42\r\n"]
+    assert path.read_bytes() == original
+
+
 def test_delete_definitions_preserves_encoding_and_unrelated_ast(tmp_path):
     source_bytes = (
         b"# coding: latin-1\r\n"
@@ -679,6 +756,11 @@ def test_definition_deletion_exposes_hidden_reference_and_output_change(tmp_path
     {"python_deletions": {"legacy.py": []}}, {"python_deletions": {"legacy.py": ["missing"]}},
     {"python_deletions": {"legacy.py": ["old", "old"]}},
     {"delete_files": ["legacy.py"], "python_deletions": {"legacy.py": ["old"]}},
+    {"python_import_deletions": {}},
+    {"python_import_deletions": {"legacy.py": None}},
+    {"python_import_deletions": {"legacy.py": []}},
+    {"python_import_deletions": {"unknown.py": ["name"]}},
+    {"delete_files": ["legacy.py"], "python_import_deletions": {"legacy.py": ["name"]}},
 ])
 def test_bad_deletion_manifest(tmp_path, options):
     (tmp_path / "legacy.py").write_text("def old(): pass\n")
