@@ -394,6 +394,78 @@ def test_relocation_renames_file_function_class_and_instance(tmp_path, cli):
     assert result["error_type"] == "CalledProcessError"
 
 
+
+@pytest.mark.parametrize("fault", [None, "package", "module"])
+def test_package_relocation_preserves_relative_imports_and_exposes_stale_dynamic_names(tmp_path, cli, fault):
+    import sys
+
+    # The declared package includes its actual relative imports, not an
+    # observer-supplied sys.path rewrite or a compatibility module.
+    caller = (b"import importlib\nimport source_pkg\n"
+              b"from source_pkg import work\nprint(work.calculate())\n")
+    if fault == "package":
+        caller += b"importlib.import_module('source_pkg')\n"
+    elif fault == "module":
+        caller += b"importlib.import_module('.work', source_pkg.__name__)\n"
+    originals = {
+        "entry.py": caller,
+        "source_pkg/__init__.py": b"from . import work\n",
+        "source_pkg/work.py": b"from .helper import payload\ndef calculate(): return payload\n",
+        "source_pkg/helper.py": b"payload = 42\n",
+    }
+    for name, data in originals.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    layout = {
+        "entry.py": "moved/renamed_entry.py",
+        "source_pkg/__init__.py": "moved/probe_pkg/__init__.py",
+        "source_pkg/work.py": "moved/probe_pkg/probe_work.py",
+        "source_pkg/helper.py": "moved/probe_pkg/helper.py",
+    }
+    renames = {
+        "entry.py": {"source_pkg": "probe_pkg", "work": "probe_work"},
+        "source_pkg/__init__.py": {"work": "probe_work"},
+    }
+    roots, observations = [], []
+
+    def observe(workspace, placements):
+        roots.append(workspace)
+        cwd = workspace / "empty"
+        cwd.mkdir()
+        result = cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["entry.py"]))),
+            cwd=cwd, env=_isolated_environment(cli, cwd, PYTHONPATH=str(tmp_path)),
+            stdin=b"", timeout=10, max_output_bytes=4096, allowed_codes=(0, 1),
+        )
+        observations.append((result.returncode, result.stdout, result.stderr))
+        if result.returncode:
+            raise RuntimeError("child import failed")
+        return result.stdout
+
+    report = relocation_probe(tmp_path, layout, observe=observe, python_renames=renames)
+    assert report["candidate_attempted"] and len(roots) == len(observations) == 2
+    assert report["mutation_plan"]["relative_paths_changed"] == 4
+    assert report["mutation_plan"]["contents_changed"] == 2
+    baseline = observations[0][1]
+    assert baseline in (b"42\n", b"42\r\n")
+    assert observations[0] == (0, baseline, b"")
+    if fault is None:
+        assert report["status"] == "pass"
+        assert observations[1] == observations[0]
+        assert report["baseline_sha256"] == report["relocated_sha256"]
+    else:
+        assert report["status"] == "relocated_failed"
+        assert observations[1][0:2] == (1, baseline)
+        missing = b"source_pkg" if fault == "package" else b"probe_pkg.work"
+        assert b"ModuleNotFoundError" in observations[1][2]
+        assert missing in observations[1][2]
+        assert report["baseline_sha256"] and report["relocated_sha256"] is None
+    assert all(not root.exists() for root in roots)
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+    assert not (tmp_path / "moved").exists()
+
+
 @pytest.mark.parametrize("renames", [{}, {"missing.py": {"old": "new"}}, {"data.txt": {"old": "new"}}])
 def test_invalid_rename_manifest(tmp_path, renames):
     (tmp_path / "data.txt").write_bytes(b"old")
