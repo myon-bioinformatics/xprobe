@@ -109,6 +109,7 @@ def test_invalid_manifest(tmp_path, files):
     "out/NUL.txt", "aux/source.py", "COM1.py", "lpt².log", "CONIN$",
     "out/CON .txt", "out/a?b", "out/a|b", 'out/a"b',
     "out/a<b", "out/a>b", "out/a*b", "out/a\x01b",
+    "out/a\ud800b.py", "out/a\udcffb.py", "out/\udfff/target.py",
 ])
 @pytest.mark.parametrize("at_source", [False, True])
 def test_nonportable_paths_fail_before_observation(tmp_path, bad, at_source):
@@ -159,7 +160,7 @@ def test_unicode_normalization_aliases_fail_before_observation(tmp_path, targets
 def test_consistent_shared_directory_and_unicode_names_are_portable(tmp_path):
     source(tmp_path)
     (tmp_path / "other.py").write_bytes(b"other")
-    layout = {"scripts/tool.py": "日本語/with space.py", "other.py": "日本語/other.py"}
+    layout = {"scripts/tool.py": "日本語/with space.py", "other.py": "日本語/other-🚀.py"}
     report = relocation_probe(tmp_path, layout, observe=lambda _, paths: b"".join(
         paths[name].read_bytes() for name in layout))
     assert report["status"] == "pass"

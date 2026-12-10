@@ -333,7 +333,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     """Compare observations of a declared file set at two physical placements.
 
     files maps original portable POSIX-relative file names to relocated names.
-    Windows device names, invalid characters, trailing dot/space components,
+    Windows device names, invalid characters (including Unicode surrogates),
+    trailing dot/space components,
     and inconsistent case spellings of shared directories are rejected on
     every host before either observation.
     observe(workspace, placements) receives a fresh temporary directory and
@@ -384,7 +385,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
             raise ValueError("expected POSIX-relative file name")
         for part in result:
             if (part.endswith((".", " "))
-                    or any(ord(char) < 32 or char in '<>:"\\|?*' for char in part)
+                    or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF
+                           or char in '<>:"\\|?*' for char in part)
                     or part.partition(".")[0].rstrip(" ").upper() in devices):
                 raise ValueError("nonportable file placement")
         return result
