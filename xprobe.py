@@ -231,8 +231,8 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
     return result
 
 
-def _delete_python_definitions(source, names):
-    """Remove only unique top-level def/async def/class declarations.
+def _delete_python_statements(source, definitions=None, imports=None):
+    """Remove explicit unique top-level definitions and single-binding imports.
 
     Preserve physical line endings for diagnostic locations. Reject any edit
     that changes the remaining Python AST, including detached decorators.
@@ -243,11 +243,13 @@ def _delete_python_definitions(source, names):
     """
     import io
 
-    if (not isinstance(names, (list, tuple)) or not names
-            or any(not isinstance(name, str) or not name.isascii()
-                   or not name.isidentifier() for name in names)
-            or len(set(names)) != len(names)):
-        raise ValueError("expected unique explicit Python definition names")
+    for names, kind in ((definitions, "definition"), (imports, "import binding")):
+        if names is not None and (
+                not isinstance(names, (list, tuple)) or not names
+                or any(not isinstance(name, str) or not name.isascii()
+                       or not name.isidentifier() for name in names)
+                or len(set(names)) != len(names)):
+            raise ValueError("expected unique explicit Python " + kind + " names")
     try:
         compile(source, "<xprobe-deletion-source>", "exec", dont_inherit=True)
         tree = ast.parse(source)
@@ -257,15 +259,27 @@ def _delete_python_definitions(source, names):
         original, encoding = _decode_mutation_source(source)
         lines = list(io.StringIO(original, newline=""))
         removed = []
-        for name in names:
+        for name in definitions or ():
             matches = [node for node in tree.body
                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                        and node.name == name]
             if len(matches) != 1:
                 raise ValueError("expected one top-level definition: " + name)
-            node = matches[0]
+            removed.append(matches[0])
+        for name in imports or ():
+            matches = [node for node in tree.body
+                       if isinstance(node, (ast.Import, ast.ImportFrom))
+                       and any((alias.asname or alias.name.split(".", 1)[0]) == name
+                               for alias in node.names)]
+            if (len(matches) != 1 or len(matches[0].names) != 1
+                    or (isinstance(matches[0], ast.ImportFrom)
+                        and matches[0].module == "__future__")):
+                raise ValueError("expected one top-level single-binding ordinary import: " + name)
+            removed.append(matches[0])
+        for node in removed:
             start = node.lineno
-            if node.decorator_list:
+            if getattr(node, "decorator_list", ()):
+                name = node.name
                 start = min(decorator.lineno for decorator in node.decorator_list)
                 while start and not lines[start - 1].startswith("@"):
                     start -= 1
@@ -274,7 +288,6 @@ def _delete_python_definitions(source, names):
             for index in range(start - 1, node.end_lineno):
                 line = lines[index]
                 lines[index] = line[len(line.rstrip("\r\n")):]
-            removed.append(node)
         candidate = "".join(lines).encode(encoding)
         expected = ast.Module(body=[node for node in tree.body if node not in removed],
                               type_ignores=tree.type_ignores)
@@ -329,7 +342,7 @@ def relocation_factor_cases(factor_ids, *, seed=0, combination_count=32, max_ord
 
 def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
                      python_renames=None, delete_files=None, python_deletions=None,
-                     python_rename_scopes=None):
+                     python_rename_scopes=None, python_import_deletions=None):
     """Compare observations of a declared file set at two physical placements.
 
     files maps original portable POSIX-relative file names to relocated names.
@@ -349,9 +362,13 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     Only the relocated snapshot is rewritten.
     For an isolated deletion trial, use an identity layout and explicit
     delete_files (original file names) and/or python_deletions (original
-    Python file -> unique top-level def/class names). The baseline includes
-    all declared files; the candidate excludes the removed files and
-    definitions. Deleted files are absent from placements. Deletion uses
+    Python file -> unique top-level def/class names) and/or
+    python_import_deletions (original Python file -> unique top-level
+    single-binding ordinary import names, identified by their local binding).
+    Grouped imports, future imports, star imports and ambiguous bindings are
+    not supported. The baseline includes all declared files; the candidate
+    excludes the selected files and statements. Deleted files are absent
+    from placements. Deletion uses
     xprobe-deletion/1 with candidate_sha256 and deletion_failed; a passing
     observation is evidence only for the declared observer, not proof that
     no other consumer depends on the removed code. Do not combine deletion
@@ -423,7 +440,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
                        or not scope.isidentifier()
                        for name, scope in python_rename_scopes.items())):
             raise ValueError("python_rename_scopes must select declared rename files and functions")
-    deletion = delete_files is not None or python_deletions is not None
+    deletion = any(value is not None for value in
+                   (delete_files, python_deletions, python_import_deletions))
     deleted = ()
     if deletion:
         if python_renames is not None or any(name != target for name, target in files.items()):
@@ -434,12 +452,14 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
                     or len(set(delete_files)) != len(delete_files)):
                 raise ValueError("delete_files must name unique declared files")
             deleted = tuple(delete_files)
-        if python_deletions is not None:
-            if not isinstance(python_deletions, dict) or not python_deletions:
-                raise ValueError("python_deletions must be a nonempty mapping")
-            if any(name not in files or name in deleted or not name.endswith(".py")
-                   for name in python_deletions):
-                raise ValueError("definition deletion requires a retained declared Python file")
+        for rules, label in ((python_deletions, "python_deletions"),
+                             (python_import_deletions, "python_import_deletions")):
+            if rules is not None:
+                if not isinstance(rules, dict) or not rules:
+                    raise ValueError(label + " must be a nonempty mapping")
+                if any(name not in files or name in deleted or not name.endswith(".py")
+                       or names is None for name, names in rules.items()):
+                    raise ValueError("statement deletion requires a retained declared Python file and names")
         if len(deleted) == len(files):
             raise ValueError("deletion must retain at least one declared file")
     root = Path(root).resolve(strict=True)
@@ -463,10 +483,11 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
         snapshots[name] = (data, stat.S_IMODE(source.stat().st_mode))
 
     mutated = {name: value for name, value in snapshots.items() if name not in deleted}
-    if python_deletions is not None:
-        for name, names in python_deletions.items():
-            data, mode = mutated[name]
-            mutated[name] = (_delete_python_definitions(data, names), mode)
+    definitions = python_deletions or {}
+    imports = python_import_deletions or {}
+    for name in sorted(definitions.keys() | imports.keys()):
+        data, mode = mutated[name]
+        mutated[name] = (_delete_python_statements(data, definitions.get(name), imports.get(name)), mode)
     if python_renames is not None:
         if not isinstance(python_renames, dict) or not python_renames:
             raise ValueError("python_renames must be a nonempty mapping")
@@ -518,7 +539,9 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
         del result["relocated_sha256"]
         result.update(candidate_sha256=None, deleted_files=sorted(deleted),
                       deleted_definitions={name: sorted(names)
-                                           for name, names in sorted((python_deletions or {}).items())})
+                                           for name, names in sorted(definitions.items())})
+        if python_import_deletions is not None:
+            result["deleted_imports"] = {name: sorted(names) for name, names in sorted(imports.items())}
     if python_renames is not None:
         result["renamed_files"] = len(python_renames)
         result["rename_rules"] = sum(len(names) for names in python_renames.values())
