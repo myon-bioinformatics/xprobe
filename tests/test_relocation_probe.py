@@ -188,6 +188,44 @@ def test_symlink_is_not_copied(tmp_path):
         relocation_probe(tmp_path, {"link.py": "tool.py"}, observe=lambda *_: b"")
 
 
+def test_directory_alias_cannot_stage_external_source(tmp_path, cli):
+    root = tmp_path / "declared"
+    outside = tmp_path / "external payload"
+    root.mkdir()
+    outside.mkdir()
+    original = outside / "tool.py"
+    original.write_bytes(b"external source")
+    alias = root / "alias directory"
+    if os.name == "nt":
+        # A directory junction is not a symlink on Windows and requires
+        # neither administrator rights nor Developer Mode on NTFS.
+        command = Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"
+        cli.run_command_bytes(
+            cli.Command((str(command), "/d", "/c", "mklink", "/J", str(alias), str(outside))),
+            cwd=root, env=_isolated_environment(cli, root), stdin=b"",
+            timeout=10, max_output_bytes=4096, allowed_codes=(0,),
+        )
+    else:
+        alias.symlink_to(outside, target_is_directory=True)
+    try:
+        assert alias.is_junction() if os.name == "nt" else alias.is_symlink()
+        assert (alias / "tool.py").read_bytes() == b"external source"
+        calls = []
+        with pytest.raises(ValueError, match="symlink or junction"):
+            relocation_probe(
+                root, {"alias directory/tool.py": "moved/tool.py"},
+                observe=lambda *args: calls.append(args) or b"unexpected",
+            )
+        assert not calls
+        assert original.read_bytes() == b"external source"
+        assert not (root / "moved").exists()
+    finally:
+        if os.name == "nt":
+            alias.rmdir()
+        else:
+            alias.unlink()
+
+
 def test_rename_tokens_preserves_literal_references_and_comments():
     from xprobe import rename_python_names
 
