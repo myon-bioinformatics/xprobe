@@ -51,6 +51,94 @@ def test_relocation_reuses_snapshot_and_removes_old_layout(tmp_path):
     assert all(not root.exists() for root in roots)
 
 
+def test_snapshot_identity_is_independent_of_output_and_declaration_order(tmp_path, cli):
+    import sys
+
+    entry = tmp_path / "tool.py"
+    asset = tmp_path / "asset.txt"
+    entry.write_bytes(b"print(42)\n")
+    asset.write_bytes(b"first")
+    calls = []
+
+    def observe(workspace, placements):
+        calls.append(workspace)
+        return cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["tool.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=10, max_output_bytes=4096,
+        ).stdout
+
+    first = relocation_probe(tmp_path, {"tool.py": "tool.py", "asset.txt": "asset.txt"}, observe=observe)
+    second = relocation_probe(tmp_path, {"asset.txt": "asset.txt", "tool.py": "tool.py"}, observe=observe)
+    asset.write_bytes(b"other")
+    third = relocation_probe(tmp_path, {"tool.py": "tool.py", "asset.txt": "asset.txt"}, observe=observe)
+    assert first["status"] == second["status"] == third["status"] == "pass"
+    assert first["baseline_sha256"] == second["baseline_sha256"] == third["baseline_sha256"]
+    assert first["baseline_snapshot_sha256"] == second["baseline_snapshot_sha256"]
+    assert first["baseline_snapshot_sha256"] != third["baseline_snapshot_sha256"]
+    for report in (first, second, third):
+        assert report["baseline_snapshot_sha256"] == report["candidate_snapshot_sha256"]
+    assert len(calls) == 6 and all(not root.exists() for root in calls)
+    assert entry.read_bytes() == b"print(42)\n" and asset.read_bytes() == b"other"
+
+
+@pytest.mark.parametrize("kind", ["path", "rename", "remove", "mode"])
+def test_snapshot_identity_binds_prepared_layout_and_content(tmp_path, kind):
+    from hashlib import sha256
+    import json
+    import stat
+
+    entry = tmp_path / "tool.py"
+    asset = tmp_path / "asset.txt"
+    entry.write_bytes(b"value = 42\n")
+    asset.write_bytes(b"asset")
+    files = {"tool.py": "tool.py", "asset.txt": "asset.txt"}
+    options = {}
+    if kind == "path":
+        files["asset.txt"] = "nested/moved.txt"
+    elif kind == "rename":
+        options["python_renames"] = {"tool.py": {"value": "changed"}}
+    elif kind == "remove":
+        options["delete_files"] = ["asset.txt"]
+    else:
+        if os.name == "nt":
+            pytest.skip("POSIX permission bits required")
+        asset.chmod(0o600)
+
+    observed = []
+
+    def observe(workspace, placements):
+        rows = [[path.relative_to(workspace).as_posix(), stat.S_IMODE(path.stat().st_mode),
+                 sha256(path.read_bytes()).hexdigest()] for path in placements.values()]
+        rows.sort()
+        observed.append(sha256(json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest())
+        return b"same"
+
+    report = relocation_probe(tmp_path, files, observe=observe, **options)
+    assert report["status"] == "pass"
+    assert [report["baseline_snapshot_sha256"], report["candidate_snapshot_sha256"]] == observed
+    assert entry.read_bytes() == b"value = 42\n" and asset.read_bytes() == b"asset"
+    if kind == "mode":
+        assert observed[0] == observed[1]
+        asset.chmod(0o644)
+        changed = relocation_probe(tmp_path, files, observe=observe)
+        assert changed["baseline_snapshot_sha256"] != report["baseline_snapshot_sha256"]
+    else:
+        assert observed[0] != observed[1]
+
+
+def test_failed_baseline_has_prepared_snapshot_but_no_candidate_observation(tmp_path):
+    source(tmp_path)
+    def fail(*_):
+        raise RuntimeError("baseline failure")
+    report = relocation_probe(tmp_path, {"scripts/tool.py": "moved.py"}, observe=fail)
+    assert report["status"] == "baseline_failed"
+    assert report["candidate_attempted"] is False
+    assert report["relocated_sha256"] is None
+    assert report["baseline_snapshot_sha256"] != report["candidate_snapshot_sha256"]
+    assert all(len(report[key]) == 64 for key in ("baseline_snapshot_sha256", "candidate_snapshot_sha256"))
+
+
 def test_fixed_path_fails_only_after_relocation(tmp_path):
     source(tmp_path)
     result = relocation_probe(

@@ -858,7 +858,15 @@ nonzero exit/timeout, and returns comparable domain output bytes (not timings
 or temporary absolute paths). A pass covers only that manifest and observer.
 `baseline_failed` is inconclusive; `relocated_failed` and `output_changed`
 are relocation regression candidates. The result contains output digests and
-exception type, not raw output or exception messages. Keep detailed sanitized
+exception type, not raw output or exception messages. The separate
+`baseline_snapshot_sha256` and `candidate_snapshot_sha256` bind prepared
+relative paths, permission modes and file bytes (sorted by relative path,
+SHA-256 of the compact ASCII JSON array of `[path, mode, byte_sha256]` rows).
+They exclude temporary root names, timestamps, and observer side effects.
+A candidate snapshot digest is preparation evidence, not execution evidence;
+check `candidate_attempted` and the output digests separately. Matching input
+and output digests across trials do not establish observer determinism or
+external environment equivalence. Keep detailed sanitized
 command evidence in the caller. No shell, dependency discovery, network access,
 or OS sandbox is provided by this API; use trusted callbacks and source trees.
 A source-checkout acceptance test is still needed to detect missing manifest
