@@ -336,7 +336,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     Windows device names, invalid characters (including Unicode surrogates),
     trailing dot/space components,
     and inconsistent case spellings of shared directories are rejected on
-    every host before either observation.
+    every host before either observation. Declared source paths cannot
+    traverse symbolic links or Windows directory junctions below the root.
     observe(workspace, placements) receives a fresh temporary directory and
     original-name -> absolute staged Path mapping; return comparable bytes.
     A raised Exception denotes a failed execution. A baseline failure is not
@@ -447,8 +448,8 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
         source = root
         for part in parts(name):
             source = source / part
-            if source.is_symlink():
-                raise ValueError("symlink in declared source path")
+            if source.is_symlink() or source.is_junction():
+                raise ValueError("symlink or junction in declared source path")
         if not source.is_file():
             raise ValueError("declared source is not a regular file: " + name)
         with source.open("rb") as stream:
