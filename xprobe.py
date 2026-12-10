@@ -115,6 +115,22 @@ def _local_rename_sites(source, tree, original, names, scope):
             for part in parts if isinstance(part, ast.Name) and part.id in names}
 
 
+def _decode_mutation_source(source):
+    """Reject encodings that would silently rewrite unedited source bytes."""
+    import io
+    import tokenize
+
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
+    original = source.decode(encoding)
+    try:
+        round_trip = original.encode(encoding)
+    except UnicodeError as exc:
+        raise ValueError("mutation source encoding is not byte-round-trippable") from exc
+    if round_trip != source:
+        raise ValueError("mutation source encoding is not byte-round-trippable")
+    return original, encoding
+
+
 def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None):
     """Rename explicit Python NAME tokens without rewriting strings or comments.
 
@@ -125,6 +141,7 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
     collisions (even outside the selected function) and unmatched AST sites
     fail closed. Only LF and CRLF physical line endings are supported.
     Bare CR is rejected because tokenizer and AST line handling can differ.
+    Source encodings must round-trip the original bytes without normalization.
     Both the source and candidate must compile without execution; invalid
     rename configurations are rejected before any relocation observation.
     This is not a general-purpose refactoring engine.
@@ -156,8 +173,7 @@ def rename_python_names(source, names, *, max_bytes=32 * 1024 * 1024, scope=None
         compile(tree, "<xprobe-rename-source>", "exec", dont_inherit=True)
     except SyntaxError as exc:
         raise ValueError("rename source does not compile") from exc
-    encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
-    original = source.decode(encoding)
+    original, encoding = _decode_mutation_source(source)
     # tokenize receives readline-delimited bytes, whereas ast.parse accepts
     # bare CR as a physical newline. A NAME just after bare CR can be missed
     # without making the edited source invalid. Reject before any edits.
@@ -222,10 +238,10 @@ def _delete_python_definitions(source, names):
     that changes the remaining Python AST, including detached decorators.
     Both source and candidate must compile before observations, even if the
     caller's observer would not import the edited file.
+    Source encodings must round-trip the original bytes without normalization.
     This is not scope-aware dead-code analysis.
     """
     import io
-    import tokenize
 
     if (not isinstance(names, (list, tuple)) or not names
             or any(not isinstance(name, str) or not name.isascii()
@@ -238,8 +254,8 @@ def _delete_python_definitions(source, names):
     except SyntaxError as exc:
         raise ValueError("deletion source does not compile") from exc
     try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
-        lines = list(io.StringIO(source.decode(encoding), newline=""))
+        original, encoding = _decode_mutation_source(source)
+        lines = list(io.StringIO(original, newline=""))
         removed = []
         for name in names:
             matches = [node for node in tree.body
