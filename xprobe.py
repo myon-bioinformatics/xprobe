@@ -375,7 +375,9 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     with relocation or renaming; run separate trials to isolate causes.
     The mutation plan counts actual relative-path, byte and deletion changes
     in the prepared snapshot. Both placements and receipt metadata are fixed
-    before the baseline observer runs. Both file layouts are staged before
+    before the baseline observer runs. Snapshot digests bind sorted relative
+    paths, permission modes and file-byte SHA-256 values, not temporary roots,
+    observer output or post-execution state. Both file layouts are staged before
     observation; filesystem setup errors propagate without observing either.
     The baseline workspace is cleaned before candidate observation.
     A root-only relocation is not evidence of a
@@ -530,10 +532,27 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
         "files_removed": len(deleted),
     }
     candidate_layout = {name: target for name, target in files.items() if name in mutated}
+    # Bind the prepared inputs separately from the observer's output. A stable
+    # output alone does not establish that separate trials used the same bytes.
+    source_hashes = {name: hashlib.sha256(data).hexdigest()
+                     for name, (data, _) in snapshots.items()}
+
+    def snapshot_digest(layout, contents):
+        rows = []
+        for name, target in sorted(layout.items(), key=lambda item: item[1]):
+            data, mode = contents[name]
+            digest = (source_hashes[name] if data is snapshots[name][0]
+                      else hashlib.sha256(data).hexdigest())
+            rows.append([target, mode, digest])
+        encoded = json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        return hashlib.sha256(encoded).hexdigest()
+
     result = {"schema": "xprobe-relocation/1", "status": "baseline_failed",
               "files": len(files), "baseline_sha256": None,
               "relocated_sha256": None, "error_type": None,
-              "mutation_plan": mutation_plan, "candidate_attempted": False}
+              "mutation_plan": mutation_plan, "candidate_attempted": False,
+              "baseline_snapshot_sha256": snapshot_digest({name: name for name in files}, snapshots),
+              "candidate_snapshot_sha256": snapshot_digest(candidate_layout, mutated)}
     if deletion:
         result["schema"] = "xprobe-deletion/1"
         del result["relocated_sha256"]
