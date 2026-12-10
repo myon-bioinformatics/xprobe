@@ -885,6 +885,8 @@ report = relocation_probe(
 
 `rename_python_names(source_bytes, names)` implements explicit lexical NAME
 replacement, preserving strings, comments, encoding and unaffected text.
+Rename and definition deletion reject non-byte-round-trippable source encodings
+before observation (for example, noncanonical CP932 byte sequences).
 Only the relocated snapshot is modified. Missing names, collisions, ambiguous
 normalized spellings and invalid syntax reject the plan. Python's f-string
 tokenization differs by interpreter version. The caller must select unambiguous

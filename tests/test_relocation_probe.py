@@ -311,6 +311,47 @@ def test_name_mutation_preserves_supported_newlines(newline):
     assert rename_python_names(data, {"x": "renamed"}) == data.replace(b"x", b"renamed")
 
 
+@pytest.mark.parametrize("operation", ["rename", "scoped-rename", "delete"])
+def test_mutation_rejects_non_roundtripping_encoding_before_observation(tmp_path, operation):
+    # Both CP932 byte pairs decode to U+2252, but encoding chooses 81e0.
+    # The comment is deliberately unrelated to the declared mutation.
+    data = b"# coding: cp932\n# \x87\x90\ndef old():\n    value = 42\n    return value\n"
+    canonical = data.decode("cp932").encode("cp932")
+    assert canonical != data and canonical.splitlines()[1] == b"# \x81\xe0"
+    compile(data, "entry.py", "exec", dont_inherit=True)
+    compile(canonical, "entry.py", "exec", dont_inherit=True)
+    if operation == "delete":
+        options = {"python_deletions": {"entry.py": ["old"]}}
+        expected = b"".join(canonical.splitlines(keepends=True)[:2]) + b"\n" * 3
+    elif operation == "scoped-rename":
+        options = {"python_renames": {"entry.py": {"value": "probe_value"}},
+                   "python_rename_scopes": {"entry.py": "old"}}
+        expected = canonical.replace(b"value", b"probe_value")
+    else:
+        options = {"python_renames": {"entry.py": {"old": "probe_old"}}}
+        expected = canonical.replace(b"old", b"probe_old")
+    original = tmp_path / "entry.py"
+    original.write_bytes(data)
+    calls = []
+
+    def observe(_, placements):
+        calls.append(placements["entry.py"].read_bytes())
+        return b"same"
+
+    layout = {"entry.py": "entry.py"}
+    with pytest.raises(ValueError, match="encoding is not byte-round-trippable"):
+        relocation_probe(tmp_path, layout, observe=observe, **options)
+    assert not calls
+    assert original.read_bytes() == data
+
+    original.write_bytes(canonical)
+    report = relocation_probe(tmp_path, layout, observe=observe, **options)
+    assert report["status"] == "pass" and report["candidate_attempted"] is True
+    assert report["mutation_plan"]["contents_changed"] == 1
+    assert calls == [canonical, expected]
+    assert original.read_bytes() == canonical
+
+
 def test_relocation_renames_file_function_class_and_instance(tmp_path, cli):
     import sys
     original = b"def calculate():\n    return 42\nclass Worker:\n    pass\ninstance = Worker()\n"
