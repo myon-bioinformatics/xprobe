@@ -177,6 +177,47 @@ def test_byte_limit_and_non_directory_root(tmp_path):
         relocation_probe(original, files, observe=lambda *_: b"")
 
 
+def test_destination_staging_failure_precedes_observation(tmp_path, monkeypatch):
+    import tempfile
+
+    original = source(tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(staging))
+    calls = []
+    # The common CI filesystems (NTFS, APFS, ext4) cannot create a single
+    # 4096-character path component. This passes portable syntax checks,
+    # but fails when the real candidate workspace is populated.
+    with pytest.raises(OSError):
+        relocation_probe(tmp_path, {"scripts/tool.py": "x" * 4096},
+                         observe=lambda *args: calls.append(args) or b"unexpected")
+    assert not calls
+    assert list(staging.iterdir()) == []
+    assert original.read_bytes() == b"payload"
+
+
+def test_candidate_staging_is_cleaned_after_baseline_failure(tmp_path, monkeypatch):
+    import tempfile
+
+    original = source(tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(staging))
+    calls = []
+
+    def observe(workspace, placements):
+        calls.append(workspace)
+        assert placements["scripts/tool.py"].read_bytes() == b"payload"
+        raise RuntimeError("baseline failed")
+
+    report = relocation_probe(tmp_path, {"scripts/tool.py": "moved.py"}, observe=observe)
+    assert report["status"] == "baseline_failed"
+    assert report["candidate_attempted"] is False
+    assert len(calls) == 1
+    assert list(staging.iterdir()) == []
+    assert original.read_bytes() == b"payload"
+
+
 def test_symlink_is_not_copied(tmp_path):
     original = source(tmp_path)
     link = tmp_path / "link.py"

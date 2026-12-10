@@ -358,7 +358,10 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
     with relocation or renaming; run separate trials to isolate causes.
     The mutation plan counts actual relative-path, byte and deletion changes
     in the prepared snapshot. Both placements and receipt metadata are fixed
-    before the baseline observer runs. A root-only relocation is not evidence of a
+    before the baseline observer runs. Both file layouts are staged before
+    observation; filesystem setup errors propagate without observing either.
+    The baseline workspace is cleaned before candidate observation.
+    A root-only relocation is not evidence of a
     relative-path or name change. candidate_attempted distinguishes a plan
     from an attempted candidate observation after a successful baseline.
     This is not a sandbox. Only trusted source trees/callables are supported.
@@ -476,24 +479,28 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
         if sum(len(data) for data, _ in mutated.values()) > max_bytes:
             raise ValueError("mutated files exceed max_bytes")
 
-    def run(layout, prefix, contents):
-        with tempfile.TemporaryDirectory(prefix=prefix) as directory:
-            workspace = Path(directory)
-            placements = {}
-            for name, destination in layout.items():
-                target = workspace.joinpath(*parts(destination))
-                target.parent.mkdir(parents=True, exist_ok=True)
-                data, mode = contents[name]
-                target.write_bytes(data)
-                target.chmod(mode)
-                placements[name] = target
-            try:
-                value = observe(workspace, placements)
-            except Exception as exc:
-                return None, type(exc).__name__
-            if not isinstance(value, bytes):
-                raise TypeError("observe must return bytes")
-            return hashlib.sha256(value).hexdigest(), None
+    def stage(workspace, layout, contents):
+        placements = {}
+        for name, destination in layout.items():
+            target = workspace.joinpath(*parts(destination))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data, mode = contents[name]
+            # Refuse filesystem-specific aliases rather than overwrite a
+            # previously staged declaration (e.g. a Windows short name).
+            with target.open("xb") as stream:
+                stream.write(data)
+            target.chmod(mode)
+            placements[name] = target
+        return placements
+
+    def run(workspace, placements):
+        try:
+            value = observe(workspace, placements)
+        except Exception as exc:
+            return None, type(exc).__name__
+        if not isinstance(value, bytes):
+            raise TypeError("observe must return bytes")
+        return hashlib.sha256(value).hexdigest(), None
 
     mutation_plan = {
         "workspace_root_changed": True,
@@ -517,14 +524,23 @@ def relocation_probe(root, files, *, observe, max_bytes=32 * 1024 * 1024,
         result["rename_rules"] = sum(len(names) for names in python_renames.values())
     if python_rename_scopes is not None:
         result["rename_scopes"] = dict(sorted(python_rename_scopes.items()))
-    # Do not reread caller-owned mutable configuration after observing either layout.
-    baseline, error = run({name: name for name in files}, "xprobe-baseline-", snapshots)
-    result.update(baseline_sha256=baseline, error_type=error)
-    if error is not None:
-        return result
-    result["candidate_attempted"] = True
-    candidate, error = run(candidate_layout, "xprobe-deleted-" if deletion
-                           else "xprobe-relocated 日本語 ", mutated)
+    # Stage both placements before observation so filesystem-specific setup
+    # errors cannot leave a successful baseline as apparent mutation evidence.
+    # A staging error propagates; it is not an observer execution failure.
+    prefix = "xprobe-deleted-" if deletion else "xprobe-relocated 日本語 "
+    with tempfile.TemporaryDirectory(prefix=prefix) as directory:
+        candidate_root = Path(directory)
+        candidate_paths = stage(candidate_root, candidate_layout, mutated)
+        with tempfile.TemporaryDirectory(prefix="xprobe-baseline-") as directory:
+            baseline_root = Path(directory)
+            baseline_paths = stage(baseline_root, {name: name for name in files}, snapshots)
+            baseline, error = run(baseline_root, baseline_paths)
+            result.update(baseline_sha256=baseline, error_type=error)
+            if error is not None:
+                return result
+        # The baseline workspace has been cleaned before candidate observation.
+        result["candidate_attempted"] = True
+        candidate, error = run(candidate_root, candidate_paths)
     result["candidate_sha256" if deletion else "relocated_sha256"] = candidate
     result["error_type"] = error
     result["status"] = (("deletion_failed" if deletion else "relocated_failed") if error is not None else
