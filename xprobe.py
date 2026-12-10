@@ -25,7 +25,7 @@ __all__ = ["search_text", "search_files", "boundary_cases", "run_cases", "timed_
            "python_call_references", "discover_call_references",
            "probe_reference_mutations", "verify_reference_mutation_receipt", "relocation_probe", "rename_python_names",
            "python_scope_bindings", "relocation_factor_cases",
-           "python_ast_mutation_catalog"]
+           "python_ast_mutation_catalog", "identifier_collision_groups"]
 
 
 
@@ -1099,6 +1099,91 @@ def normalize_text(text, normalize=NORMALIZE_STEPS):
     """Apply normalize steps line by line (newlines kept), as search sees the text."""
     steps = _steps(normalize)
     return '\n'.join(_normalized_line(line, steps)[0] for line in text.split('\n'))
+
+
+_NORMALIZERS = ("nfc", "slash", "git", "camel_snake", "casefold")
+
+
+def _camel_to_snake(text):
+    chars = []
+    for index, char in enumerate(text):
+        if char == "_":
+            chars.append("_")
+            continue
+        if char.isupper() and chars and chars[-1] != "_":
+            previous = text[index - 1]
+            nxt = text[index + 1] if index + 1 < len(text) else ""
+            if previous.islower() or previous.isdigit() or (previous.isupper() and nxt.islower()):
+                chars.append("_")
+        chars.append(char)
+    return "".join(chars)
+
+
+def _apply_normalizers(text, enabled):
+    if "nfc" in enabled:
+        text = unicodedata.normalize("NFC", text)
+    if "slash" in enabled:
+        text = text.strip("/")
+    if "git" in enabled:
+        if text.casefold().endswith(".git"):
+            text = text[:-4]
+    if "camel_snake" in enabled:
+        text = _camel_to_snake(text)
+    if "casefold" in enabled:
+        text = text.casefold()
+    return text
+
+
+def _canonical(text):
+    return _apply_normalizers(text, set(_NORMALIZERS))
+
+
+def _minimal_normalizations(names):
+    wanted = _canonical(names[0])
+    found = []
+    width = len(_NORMALIZERS)
+    for mask in range(1 << width):
+        enabled = {name for bit, name in enumerate(_NORMALIZERS) if mask & (1 << bit)}
+        matched = True
+        for value in names:
+            if _apply_normalizers(value, enabled) != wanted:
+                matched = False
+                break
+        if matched:
+            found.append([name for name in _NORMALIZERS if name in enabled])
+    best = min(found, key=lambda item: (len(item), item))
+    return list(best)
+
+
+def identifier_collision_groups(names):
+    """Report distinct identifiers sharing an explicit NFC/name-normalization key.
+
+    NFC (not NFKC), outer slash removal, .git suffix removal, camel/snake and
+    casefold are applied in that order. Return the smallest subset of these
+    operations that maps every group member to the reported key. Identical
+    input rows alone are not collisions; original names are retained and no
+    survivor, equivalence, or rename is asserted. Input must be a list/tuple
+    of nonempty strings; different caller namespaces must be supplied separately.
+    """
+    if isinstance(names, str) or not isinstance(names, (list, tuple)):
+        raise ValueError("names must be a list")
+    buckets = {}
+    for name in names:
+        if not isinstance(name, str) or not name:
+            raise ValueError("names must be non-empty strings")
+        buckets.setdefault(_canonical(name), []).append(name)
+    groups = []
+    for key in sorted(buckets):
+        distinct = sorted(set(buckets[key]))
+        if len(distinct) < 2:
+            continue
+        groups.append({
+            "folded": False,
+            "ids": distinct,
+            "key": key,
+            "normalizations": _minimal_normalizations(distinct),
+        })
+    return groups
 
 
 def _pattern(pattern, regex, ignore_case, preset=None, steps=(), *, multiline=False):

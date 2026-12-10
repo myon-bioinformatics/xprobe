@@ -63,6 +63,8 @@ Python runtime target: 3.12–3.15. Tests use the `dev` dependency group in `pyp
 
 ## Public API
 
+`identifier_collision_groups(names)` reports non-merging identifier collision candidates. It preserves distinct original spellings and reports the minimal normalization subset (NFC, outer slash, .git suffix, camel/snake, casefold). It does not equate hyphens with underscores or NFC with NFKC, select a survivor, or rename anything. Pass each namespace independently. The same dependency-free code is transferred from OnTautoLogy's graph evidence adapter.
+
 | Function | Contract |
 | --- | --- |
 | `search_text(text, pattern, ...)` | Literal by default; optional regex/case folding; line/column coordinates start at 1, end column exclusive. Returns non-overlapping, line-local matches unless `multiline=True` explicitly selects the whole string. |

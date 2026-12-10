@@ -20,6 +20,40 @@ run_command = _cli_args.run_command
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class IdentifierCollisionTests(unittest.TestCase):
+    def test_distinct_names_and_explicit_minimal_normalizations(self):
+        names = ["dependsOn", "depends_on", "Repo.git", "repo", "Café", "Cafe\u0301",
+                 "/Path/", "path", "HTTPServer", "http_server", "same", "same",
+                 "keeps-hyphen", "keeps_hyphen", "Ａ", "A", "a2B", "a2_b"]
+        before = list(names)
+        groups = xprobe.identifier_collision_groups(names)
+        observed = {tuple(g["ids"]): (g["key"], g["normalizations"]) for g in groups}
+        expected = {
+            ("dependsOn", "depends_on"): ("depends_on", ["camel_snake", "casefold"]),
+            ("Repo.git", "repo"): ("repo", ["git", "casefold"]),
+            ("Cafe\u0301", "Café"): ("café", ["nfc", "casefold"]),
+            ("/Path/", "path"): ("path", ["slash", "casefold"]),
+            ("HTTPServer", "http_server"): ("http_server", ["camel_snake", "casefold"]),
+            ("a2B", "a2_b"): ("a2_b", ["camel_snake", "casefold"]),
+        }
+        self.assertEqual(observed, expected)
+        self.assertTrue(all(g["folded"] is False for g in groups))
+        self.assertEqual(names, before)
+        self.assertEqual(xprobe.identifier_collision_groups(list(reversed(names))), groups)
+        self.assertEqual(xprobe.identifier_collision_groups(["same", "same"]), [])
+
+    def test_combined_and_independent_namespace_inputs(self):
+        groups = xprobe.identifier_collision_groups(["/HTTPServer.GIT/", "http_server"])
+        self.assertEqual(groups, [{"folded": False, "ids": ["/HTTPServer.GIT/", "http_server"],
+                                  "key": "http_server",
+                                  "normalizations": ["slash", "git", "camel_snake", "casefold"]}])
+        self.assertEqual(xprobe.identifier_collision_groups(["Case"]), [])
+        self.assertEqual(xprobe.identifier_collision_groups(["case"]), [])
+        for invalid in (None, "abc", {"a"}, [""], [1], ["a", None]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                xprobe.identifier_collision_groups(invalid)
+
+
 class ResourceProbeTests(unittest.TestCase):
     def test_detects_amplification_even_when_result_matches(self):
         payload = b"x" * 64
