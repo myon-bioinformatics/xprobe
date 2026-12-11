@@ -1,5 +1,5 @@
 """Offline integrity and JUnit reuse of real historical language observations."""
-import hashlib, json, sys, xml.etree.ElementTree as ET
+import hashlib, json, sys
 from pathlib import Path
 
 import pytest
@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from contract_probe import write_junit  # noqa: E402
 from xprobe import cases_from_junit  # noqa: E402
+from scripts.xprobe_support import xml_root  # noqa: E402
 
 ROOT = Path(__file__).parent / "fixtures/native_error_sweep"
 INDEX = json.loads((ROOT / "index.json").read_text(encoding="utf-8"))
@@ -62,18 +63,17 @@ def test_existing_junit_importer_can_collect_real_failure_identities(tmp_path, l
     for observed, count in ((False, 0), (True, failures)):
         path = tmp_path / ("observed.xml" if observed else "acceptance.xml")
         write_junit(record, path, observations=observed)
-        text = path.read_text(encoding="utf-8")
-        assert ET.fromstring(text).get("failures") == str(count)
-        imported = cases_from_junit(text, repository=INDEX["repository"], commit_sha=INDEX["source_commit"],
+        root = xml_root(path.read_bytes())
+        assert root.get("failures") == str(count)
+        imported = cases_from_junit(root, repository=INDEX["repository"], commit_sha=INDEX["source_commit"],
                                     report_id="native-" + language + "-" + str(INDEX["run_id"]))
         assert len(imported["cases"]) == count and not imported["truncated"]
 
 
 def test_kotlin_original_junit_retains_native_failures_and_known_gap():
-    root = ET.parse(ROOT / "kotlin-original-junit.xml").getroot()
+    root = xml_root((ROOT / "kotlin-original-junit.xml").read_bytes())
     assert root.get("tests") == "9" and root.get("failures") == "6" and root.get("skipped") == "1"
     skipped = [case.get("name") for case in root.findall("testcase") if case.find("skipped") is not None]
     assert skipped == ["invalid_json"]
-    text = (ROOT / "kotlin-original-junit.xml").read_text(encoding="utf-8")
-    imported = cases_from_junit(text)
+    imported = cases_from_junit(root)
     assert len(imported["cases"]) == 6

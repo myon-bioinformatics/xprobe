@@ -561,15 +561,19 @@ def test_copied_xprobe_runs_without_helper(tmp_path):
     (script_dir / "junit.xml").write_text(
         "<testsuite><testcase name='one'><failure>not in output</failure></testcase>"
         "<testcase name='two'><error/></testcase></testsuite>", encoding="utf-8")
-    imported = run("--junit", "junit.xml", "--repository", "owner/repo")
+    missing_provider = run("--junit", "junit.xml")
+    assert missing_provider.returncode == 2 and missing_provider.stdout == ""
+    assert json.loads(missing_provider.stderr)["code"] == "provider_unavailable"
+    xml_source = ("--xml-source", str(ROOT / "vendor/xml_structure.py"))
+    imported = run("--junit", "junit.xml", "--repository", "owner/repo", *xml_source)
     assert imported.returncode == 0, imported.stderr
     assert len(json.loads(imported.stdout)["cases"]) == 2
     assert "not in output" not in imported.stdout
-    partial = run("--junit", "junit.xml", "--max-matches", "1")
+    partial = run("--junit", "junit.xml", "--max-matches", "1", *xml_source)
     assert partial.returncode == 3, partial.stderr
     assert json.loads(partial.stdout)["truncated"] is True
     assert json.loads(partial.stderr)["code"] == "truncated"
-    failed = run("--junit", "unavailable.xml")
+    failed = run("--junit", "unavailable.xml", *xml_source)
     assert failed.returncode == 2
     assert failed.stdout == ""
     assert json.loads(failed.stderr)["code"] == "io_error"

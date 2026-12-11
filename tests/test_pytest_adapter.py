@@ -6,7 +6,7 @@ import pytest
 import xprobe
 
 
-from scripts.xprobe_support import load_vendored
+from scripts.xprobe_support import load_vendored, xml_root
 
 
 _cli_args = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
@@ -70,7 +70,7 @@ def test_pass(): pass
         evidence_directory=directory)
     if junit:
         xml = (tmp_path / 'junit.xml').read_text(encoding='utf-8')
-        report = xprobe.cases_from_junit(xml, repository='owner/repo', report_id='sample')
+        report = xprobe.cases_from_junit(xml_root(xml), repository='owner/repo', report_id='sample')
         compact = xprobe.corpus_to_json(report['cases'], jsonl=True)
         if directory is not None:
             (directory / 'failures.jsonl').write_text(compact, encoding='utf-8')
@@ -157,7 +157,7 @@ def test_collection_error_and_no_false_green(tmp_path, junit):
     assert rows[-1]['value']['exitstatus'] == 2
     assert xprobe.pytest_receipt(rows)['exitstatus'] == result.returncode
     if junit:
-        report = xprobe.cases_from_junit((tmp_path / 'junit.xml').read_text(encoding='utf-8'))
+        report = xprobe.cases_from_junit(xml_root((tmp_path / 'junit.xml').read_bytes()))
         assert not report['truncated']
         assert len(report['cases']) == 1 and report['cases'][0]['value']['kind'] == 'error'
 
@@ -171,7 +171,7 @@ def test_limit_marks_incomplete(tmp_path):
     assert not rows[-1]['value']['complete']
     with pytest.raises(ValueError, match='incomplete'):
         xprobe.pytest_receipt(rows)
-    assert xprobe.cases_from_junit((tmp_path / 'junit.xml').read_text(encoding='utf-8')) == {
+    assert xprobe.cases_from_junit(xml_root((tmp_path / 'junit.xml').read_bytes())) == {
         'cases': [], 'truncated': False}  # Empty JUnit cannot certify native completeness.
 
 
@@ -183,7 +183,7 @@ def test_green_exit_status_is_unchanged(tmp_path, junit):
     assert xprobe.pytest_receipt(rows)['phase_counts'] == {
         phase: {'passed': 1} for phase in ('setup', 'call', 'teardown')}
     if junit:
-        assert xprobe.cases_from_junit((tmp_path / 'junit.xml').read_text(encoding='utf-8')) == {
+        assert xprobe.cases_from_junit(xml_root((tmp_path / 'junit.xml').read_bytes())) == {
             'cases': [], 'truncated': False}
 
 

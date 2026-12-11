@@ -4,6 +4,7 @@ import json
 import pytest
 
 import xprobe
+from scripts.xprobe_support import xml_root
 
 JUNIT = """<?xml version="1.0"?>
 <testsuites><testsuite name="s">
@@ -17,7 +18,7 @@ JUNIT = """<?xml version="1.0"?>
 
 
 def test_junit_annotations_maps_files_lines_and_escapes():
-    lines = xprobe.junit_annotations(JUNIT)
+    lines = xprobe.junit_annotations(xml_root(JUNIT))
     assert lines == [
         "::error file=tests/test_a.py,line=10,title=tests.test_a%3A%3Atest_bad::assert 1 == 2",
         "::error file=tests/test_b.py,title=tests.test_b.TestX%3A%3Atest_err[a%2Cb]::boom: 100%25",
@@ -26,15 +27,15 @@ def test_junit_annotations_maps_files_lines_and_escapes():
 
 
 def test_junit_annotations_limits_and_levels():
-    lines = xprobe.junit_annotations(JUNIT, max_annotations=1, max_message=6, level="warning")
+    lines = xprobe.junit_annotations(xml_root(JUNIT), max_annotations=1, max_message=6, level="warning")
     assert lines == ["::warning file=tests/test_a.py,line=10,title=tests.test_a%3A%3Atest_bad::assert",
                      "::warning title=junit::2 more failing testcase(s) not annotated"]
-    one_part = xprobe.junit_annotations('<testsuite><testcase classname="mod" name="t"><failure message="x"/>'
-                                        '</testcase></testsuite>')
+    one_part = xprobe.junit_annotations(xml_root('<testsuite><testcase classname="mod" name="t"><failure message="x"/>'
+                                        '</testcase></testsuite>'))
     assert one_part == ["::error file=mod.py,title=mod%3A%3At::x"]
-    assert xprobe.junit_annotations("<testsuite/>") == []
-    func = xprobe.junit_annotations('<testsuite><testcase classname="tests.test_m" name="t"><failure message="x"/>'
-                                    '</testcase></testsuite>')
+    assert xprobe.junit_annotations(xml_root("<testsuite/>")) == []
+    func = xprobe.junit_annotations(xml_root('<testsuite><testcase classname="tests.test_m" name="t"><failure message="x"/>'
+                                    '</testcase></testsuite>'))
     assert func == ["::error file=tests/test_m.py,title=tests.test_m%3A%3At::x"]
 
 
@@ -47,7 +48,7 @@ def test_junit_annotations_limits_and_levels():
 ])
 def test_junit_annotations_rejects(text, kwargs, error):
     with pytest.raises(error):
-        xprobe.junit_annotations(text, **kwargs)
+        xprobe.junit_annotations(xml_root(text) if isinstance(text, str) else text, **kwargs)
 
 
 SOURCE = '''import json
@@ -217,6 +218,9 @@ def test_cli_annotate_junit(tmp_path, capsys):
     report.write_text(JUNIT, encoding="utf-8")
     assert xprobe.main(["--annotate-junit", str(report)]) == 0
     assert capsys.readouterr().out.splitlines()[0].startswith("::error file=tests/test_a.py,line=10,")
+    report.write_text('<!DOCTYPE x [<!ENTITY y "bad">]><testsuite/>', encoding="utf-8")
+    assert xprobe.main(["--annotate-junit", str(report)]) == 2
+    assert not capsys.readouterr().out
 
 
 def test_cli_portability_exit_codes(tmp_path, capsys):

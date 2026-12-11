@@ -41,6 +41,8 @@ def test_vendor_loading_delegates_to_locked_cli_args():
 def test_vendor_lock_matches_checked_in_bytes_and_accepted_commits():
     fleet.check_lock(ROOT, sources={
         "vendor/cli_args.py": ("myon-bioinformatics/cli_args", "cli_args.py"),
+        "vendor/xml_structure.py": ("myon-bioinformatics/Ironmate", "ironlib/xml_structure.py"),
+        "vendor/ironmate-LICENSE": ("myon-bioinformatics/Ironmate", "LICENSE"),
         "vendor/myon-bioinformatics-LICENSE": (fleet.PARENT, "LICENSE"),
         "vendor/py_launch.cjs": (fleet.PARENT, "tools/py_launch.cjs"),
         "vendor/fleet_check.py": (fleet.PARENT, "tools/fleet_check.py"),
