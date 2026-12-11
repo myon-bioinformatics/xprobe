@@ -27,7 +27,7 @@ For native XML inventory, OOXML package inspection and editing, use [Ironmate](h
 
 ## Design
 
-The canonical artifact is `xprobe.py`: copy it to `vendor/xprobe.py` without pip or supporting modules. Like `markdown` and `ascii_artist`, the artifact provides functions, `__all__`, and `__version__`; import performs no I/O. A thin guarded main delegates to existing APIs.
+The canonical artifact is `xprobe.py`: copy it to `vendor/xprobe.py` without pip for its standalone core. XML file and YAML commands use their respective locked providers. Like `markdown` and `ascii_artist`, the artifact provides functions, `__all__`, and `__version__`; import performs no I/O. A thin guarded main delegates to existing APIs.
 
 Python runtime target: 3.12–3.15. Tests use the `dev` dependency group in `pyproject.toml`; runtime uses the standard library only.
 
@@ -342,7 +342,7 @@ The original xgrep/xfail goal goes beyond ad-hoc grep: locate configuration clue
 | `generate_factor_cases(seed=0, count=20)` | New composite text/number inputs, without replacement, with reproducible selection and counts. No expected outcomes or execution. |
 | `merge_cases(*corpora)` | Validate/deduplicate recorded inputs; reject conflicting IDs and non-finite/non-round-tripping JSON values. |
 | `corpus_to_json` / `corpus_from_json` | Stable JSON or JSONL persistence; pure serialization, no automatic file writes or execution. |
-| `cases_from_junit(text)` | Import pytest-compatible JUnit failure/error identities, omitting logs, messages and parameter labels. |
+| `cases_from_junit(root)` | Import pytest-compatible JUnit failure/error identities, omitting logs, messages and parameter labels. |
 
 ```python
 import xprobe
@@ -368,7 +368,7 @@ Discovery output deliberately omits **all values and surrounding lines**, includ
 
 Discovery defaults exclude .git, .venv, venv, node_modules, __pycache__, build and dist. Filters replace the defaults when supplied. A bounded candidate-line scan can stop before finding enough classified keys: `truncated` and `truncation_reason=candidate_limit` explicitly mark incomplete discovery; `finding_limit` marks a finding bound. Skipped/read-error files do not prove absence of configuration. This is line-based UTF-8 heuristic discovery, without a hostile-filesystem sandbox or multiline config parsing.
 
-Corpus inputs are **not** universal rejection expectations. `run_cases` still requires the caller's explicit expected value or exception. JUnit identifies failed tests but normally cannot reconstruct their original inputs: record the input explicitly in a separate case. Corpus persistence can contain sensitive user-supplied input; unlike discovery, corpus serialization is faithful. Generated cases sample existing regression classes; they do not implement a fuzzing engine. JUnit parsing is byte/case bounded, rejects DTD/entity declarations and does not evaluate code.
+Corpus inputs are **not** universal rejection expectations. `run_cases` still requires the caller's explicit expected value or exception. JUnit identifies failed tests but normally cannot reconstruct their original inputs: record the input explicitly in a separate case. Corpus persistence can contain sensitive user-supplied input; unlike discovery, corpus serialization is faithful. Generated cases sample existing regression classes; they do not implement a fuzzing engine. Ironmate owns bounded XML parsing and DTD/entity rejection; xprobe owns the case budget and failure identity. Pass the bounded parsed tree to xprobe.
 
 For cross-repository use, `cases_from_junit` accepts explicit `repository`,
 `commit_sha` (full SHA from canonical metadata) and `report_id`. These scope case
@@ -579,7 +579,7 @@ script; nothing in the input is evaluated.
 `xprobe.py` remains one file. Only YAML loading needs Node 26+.
 YAML requires the locked `vendor/cli_args.py` (its `run_node`) relative to the script.
 If copying `xprobe.py`, include that provider and its license for YAML use; no second launcher is embedded.
-Search, TOML, JUnit and other non-Node commands still work from the single file.
+Search, TOML and other non-XML/non-Node commands still work from the single file. JUnit file commands use Ironmate's locked `vendor/xml_structure.py`, or an explicit trusted `--xml-source` path when copying/installing xprobe separately. The identity and annotation APIs take an already bounded ElementTree root.
 `python xprobe.py --load yaml` exits 2 with a diagnostic when the launcher, Node or reader package is missing.
 
 ```sh
@@ -592,7 +592,7 @@ and the canonical launcher dependency boundary.
 
 ## CI helpers: annotations, portability, several roots (0.4)
 
-`junit_annotations(text)` turns failed JUnit testcases into GitHub workflow
+`junit_annotations(root)` turns failed JUnit testcases into GitHub workflow
 commands (`::error file=…,line=…,title=…::first message line`). Check-run
 annotations are readable through the API even when job logs and artifacts are
 not, so printing them from a step puts failing test names where an agent or a
