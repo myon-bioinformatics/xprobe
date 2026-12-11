@@ -77,3 +77,31 @@ def test_encoding_and_text_type(tmp_path):
         xprobe.search_files(tmp_path, 'x', encoding='unknown-codec')
     with pytest.raises(TypeError):
         xprobe.search_text(b'x', 'x')
+
+
+@pytest.mark.parametrize("before,after,semantic_equal", [
+    ('{"k":"が"}', '{"k":"か\u3099"}', False),
+    ('{"k":"カ"}', '{"k":"ｶ"}', False),
+    ('{"k":"葛\U000e0100"}', '{"k":"葛"}', False),
+    ('{"k":"👩\u200d💻"}', '{"k":"👩💻"}', False),
+    ('{"k":"あ","n":1.0}', r'{"k":"\u3042","n":1.0}', True),
+    ('{"k":"あ","n":1.0}', '{"k":"あ","n":1e0}', True),
+    ('{"k":"あ","n":1.0}', '{"n":1.0, "k":"あ"}', True),
+    ('{\r\n"k":"あ"\r\n}', '{"k":"あ"}', True),
+])
+def test_exact_wire_mutation_distinguishes_semantic_equivalence(before, after, semantic_equal):
+    import json
+
+    assert (json.loads(before) == json.loads(after)) is semantic_equal
+    raw = before.encode("utf-8")
+    exact = xprobe.probe_reference_mutations(
+        before, replacements=[(before, after)], check=lambda value: value.encode("utf-8") == raw,
+    )
+    assert exact["passed"] and exact["detected"] == 1
+    assert exact["all_candidates_selected"] and exact["errors"] == 0
+    semantic = xprobe.probe_reference_mutations(
+        before, replacements=[(before, after)], check=lambda value: json.loads(value) == json.loads(before),
+    )
+    assert semantic["passed"] is (not semantic_equal)
+    assert semantic["survived"] == int(semantic_equal)
+    assert semantic["errors"] == 0
