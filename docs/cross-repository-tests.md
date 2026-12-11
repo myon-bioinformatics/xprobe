@@ -1,8 +1,8 @@
 # Cross-repository failure collection
 
 All repositories should emit the same pytest-compatible JUnit format. The
-canonical importer is xprobe.py; consumers reuse a pinned vendored copy instead
-of implementing their own parser. Language-specific test runners can participate
+canonical identity importer is xprobe.py; Ironmate owns XML parsing. Consumers
+pass the bounded parsed root to the pinned xprobe copy. Language-specific test runners can participate
 when they emit compatible testsuite/testcase/failure/error XML.
 
 ## Producer in each repository
@@ -22,15 +22,16 @@ repositories. Artifact upload is separate from Pages publication.
 
 ```python
 import xprobe  # or a pinned vendor/xprobe.py
+from ironlib.xml_structure import parse_xml_element  # pinned Ironmate source
 
 markdown = xprobe.cases_from_junit(
-    markdown_xml,
+    parse_xml_element(markdown_xml.encode('utf-8')),
     repository="myon-bioinformatics/markdown",
     commit_sha=markdown_canonical_sha,
     report_id="linux-py310",
 )
 ascii_artist = xprobe.cases_from_junit(
-    ascii_xml,
+    parse_xml_element(ascii_xml.encode('utf-8')),
     repository="myon-bioinformatics/ascii_artist",
     commit_sha=ascii_canonical_sha,
     report_id="windows-py312",
@@ -52,7 +53,7 @@ conflicting contents for the same ID fail. Failure order changes affect ordinals
 this is report-level identity rather than a durable test-identity database.
 
 ```sh
-python xprobe.py --junit reports/junit.xml \
+python xprobe.py --junit reports/junit.xml --xml-source /path/to/pinned/ironlib/xml_structure.py \
   --repository myon-bioinformatics/markdown \
   --commit-sha FULL_SHA_FROM_CANONICAL_RECORD \
   --report-id linux-py310-shard1-attempt1

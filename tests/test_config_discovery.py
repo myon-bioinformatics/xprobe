@@ -6,7 +6,7 @@ import pytest
 import xprobe
 
 
-from scripts.xprobe_support import load_vendored
+from scripts.xprobe_support import load_vendored, xml_root
 
 
 _cli_args = load_vendored("xprobe_cli_args", "vendor/cli_args.py")
@@ -155,19 +155,21 @@ def test_junit_failure_import_omits_logs_parameter_values_and_entities():
       <system-out>sentinel-secret</system-out></testcase>
     <testcase name="test_error"><error /></testcase>
     <testcase name="skip"><skipped /></testcase></testsuite></testsuites>'''
-    report = xprobe.cases_from_junit(xml)
+    root = xml_root(xml)
+    report = xprobe.cases_from_junit(root)
     assert len(report['cases']) == 2 and not report['truncated']
     assert 'sentinel-secret' not in xprobe.corpus_to_json(report['cases'])
     assert report['cases'][0]['value']['test'] == 'test_config'
-    assert xprobe.cases_from_junit(xml, max_cases=1)['truncated']
-    assert not xprobe.cases_from_junit('<testsuite/>')['cases']
+    assert xprobe.cases_from_junit(root, max_cases=1)['truncated']
+    assert not xprobe.cases_from_junit(xml_root('<testsuite/>'))['cases']
     for text in ('<!DOCTYPE testsuite [<!ENTITY x "secret">]><testsuite/>', '<other/>'):
         with pytest.raises(ValueError):
-            xprobe.cases_from_junit(text)
+            xprobe.cases_from_junit(xml_root(text))
     with pytest.raises(ValueError):
-        xprobe.cases_from_junit(xml, max_bytes=1)
-    with pytest.raises(TypeError):
-        xprobe.cases_from_junit(b'xml')
+        xml_root(xml, max_bytes=1)
+    for raw in (b'xml', xml):
+        with pytest.raises(TypeError):
+            xprobe.cases_from_junit(raw)
 
 
 def test_discovery_candidate_limit_and_case_key_validation(tmp_path):
@@ -197,7 +199,7 @@ def test_new_apis_standalone_vendor(tmp_path):
     proc = run_command(Command((sys.executable, '-B', '-c',
         "import standalone as p; assert p.inspect_text('PORT=80')['findings']; "
         "assert p.corpus_from_json(p.corpus_to_json(p.known_bad_cases())); "
-        "assert p.cases_from_junit('<testsuite/>')['cases'] == []")),
+        "from xml.etree.ElementTree import Element; assert p.cases_from_junit(Element('testsuite'))['cases'] == []")),
         cwd=tmp_path, timeout=20)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == ''
@@ -215,11 +217,12 @@ def test_junit_cli_invalid_xml_reports_no_contents(tmp_path):
 
 def test_cross_repository_junit_sources_do_not_collide():
     xml = '<testsuite><testcase name="test_shared"><failure/></testcase></testsuite>'
-    first = xprobe.cases_from_junit(xml, repository='myon-bioinformatics/markdown',
+    root = xml_root(xml)
+    first = xprobe.cases_from_junit(root, repository='myon-bioinformatics/markdown',
                                    commit_sha='A' * 40, report_id='linux-py310')['cases']
-    second = xprobe.cases_from_junit(xml, repository='myon-bioinformatics/ascii_artist',
+    second = xprobe.cases_from_junit(root, repository='myon-bioinformatics/ascii_artist',
                                     commit_sha='b' * 40, report_id='linux-py310')['cases']
-    other_job = xprobe.cases_from_junit(xml, repository='myon-bioinformatics/markdown',
+    other_job = xprobe.cases_from_junit(root, repository='myon-bioinformatics/markdown',
                                        commit_sha='a' * 40, report_id='windows-py312')['cases']
     merged = xprobe.merge_cases(first, second, other_job, first)
     assert len(merged) == 3
@@ -227,7 +230,7 @@ def test_cross_repository_junit_sources_do_not_collide():
     assert {r['context']['repository'] for r in merged} == {
         'myon-bioinformatics/markdown', 'myon-bioinformatics/ascii_artist'}
     assert xprobe.corpus_from_json(xprobe.corpus_to_json(merged, jsonl=True), jsonl=True) == merged
-    unmeasured = xprobe.cases_from_junit(xml, repository='owner/repo')['cases'][0]
+    unmeasured = xprobe.cases_from_junit(root, repository='owner/repo')['cases'][0]
     assert unmeasured['context']['commit_sha'] is None
 
 
@@ -239,7 +242,7 @@ def test_cross_repository_junit_sources_do_not_collide():
 ])
 def test_junit_provenance_validation(options):
     with pytest.raises(ValueError):
-        xprobe.cases_from_junit('<testsuite/>', **options)
+        xprobe.cases_from_junit(xml_root('<testsuite/>'), **options)
 
 
 def test_real_failed_pytest_run_imports_without_replaying_or_leaking(tmp_path):
@@ -253,7 +256,7 @@ def test_real_failed_pytest_run_imports_without_replaying_or_leaking(tmp_path):
     assert proc.returncode == 1
     xml = report.read_text(encoding='utf-8')
     assert 'sentinel-secret' in xml
-    result = xprobe.cases_from_junit(xml, repository='owner/repo',
+    result = xprobe.cases_from_junit(xml_root(xml), repository='owner/repo',
                                     report_id='linux-py312-run1')
     assert not result['truncated'] and len(result['cases']) == 1
     assert result['cases'][0]['value']['test'] == 'test_regression'

@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 
-from scripts.xprobe_support import load_vendored
+from scripts.xprobe_support import load_vendored, xml_root
 
 
 fleet = load_vendored("xprobe_fleet_check", "vendor/fleet_check.py")
@@ -150,9 +150,9 @@ def test_real_failures_are_preserved_but_acceptance_junit_passes(tmp_path):
     for observed, name, count in [(False, "accept.xml", 0), (True, "observed.xml", 2)]:
         path = tmp_path / name
         write_junit(result, path, observations=observed)
-        root = ET.parse(path).getroot()
+        root = xml_root(path.read_bytes())
         assert root.get("failures") == str(count)
-        assert len(cases_from_junit(path.read_text(encoding="utf-8"))["cases"]) == count
+        assert len(cases_from_junit(root)["cases"]) == count
         if observed:
             assert root.find("testcase/failure").get("type") == "ProcessExit"
         payload = json.loads(root.find("testcase/system-out").text)

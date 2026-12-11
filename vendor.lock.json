@@ -54,6 +54,24 @@
       "destination": "AGENTS.md",
       "blob_sha": "982b179cb5a8b4b8457b9ffa4f728c9c107b51fa",
       "sha256": "809d0a8c5ce499463c01d55306e539840e86b6bf2a5303c393116f00adac2b5e"
+    },
+    {
+      "repository": "myon-bioinformatics/Ironmate",
+      "ref": "main",
+      "commit": "a02d2f979843c79447c86f6021575ade86574ba8",
+      "source": "ironlib/xml_structure.py",
+      "destination": "vendor/xml_structure.py",
+      "blob_sha": "cdb5d041573a473202033a46073332a139136275",
+      "sha256": "1bf3ffc6cc0d386359ae65be8925bf14511692536413a84cd2db7e9df29d93c1"
+    },
+    {
+      "repository": "myon-bioinformatics/Ironmate",
+      "ref": "main",
+      "commit": "a02d2f979843c79447c86f6021575ade86574ba8",
+      "source": "LICENSE",
+      "destination": "vendor/ironmate-LICENSE",
+      "blob_sha": "4ec4989b801bf1a3df6184d21f79e6e7ed5931f6",
+      "sha256": "15f66204c4a6a1ce0c94f0ed4319ff9400f872e85fd32c95f21695c2f231af59"
     }
   ]
 }
