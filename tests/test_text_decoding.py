@@ -146,6 +146,38 @@ def test_bom_corruption_keeps_visible_byte():
     assert result["status"] == "partial"
 
 
+@pytest.mark.parametrize("byteorder,bom,encoding", [
+    ("little", b"\xff\xfe", "utf-16-le"),
+    ("big", b"\xfe\xff", "utf-16-be"),
+], ids=["le", "be"])
+@pytest.mark.parametrize("units,character", [
+    ((0xD7FF,), "\ud7ff"),
+    ((0xD800, 0xDC00), "\U00010000"),
+    ((0xDBFF, 0xDFFF), "\U0010ffff"),
+    ((0xE000,), "\ue000"),
+    ((0xD800,), None),
+    ((0xDFFF,), None),
+    ((0xDC00, 0xD800), None),
+], ids=["before-surrogates", "first-pair", "last-pair", "after-surrogates",
+        "lone-high", "lone-low", "reversed-pair"])
+def test_utf16_scalar_boundaries(byteorder, bom, encoding, units, character):
+    payload = b"".join(unit.to_bytes(2, byteorder) for unit in units)
+    raw = bom + ord("A").to_bytes(2, byteorder) + payload + ord("Z").to_bytes(2, byteorder)
+    result = decode_text(raw)
+
+    assert (result["source"], result["encoding"]) == ("bom", encoding)
+    assert result["source_hex"] == raw.hex()
+    if character is None:
+        escaped = "".join(f"\\x{byte:02x}" for byte in payload)
+        assert result["text"] == "A" + escaped + "Z"
+        assert result["status"] == "partial"
+        assert result["roundtrip"] is False
+    else:
+        assert result["text"] == "A" + character + "Z"
+        assert result["status"] == "decoded"
+        assert result["roundtrip"] is True
+
+
 def test_unknown_bytes_do_not_become_private_use_glyphs():
     result = decode_text(b"ASCII\xffEND")
     assert result["text"] == "ASCII\\xffEND"
