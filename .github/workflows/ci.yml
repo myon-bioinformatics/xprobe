@@ -6,7 +6,6 @@ on:
   pull_request:
   schedule:
     - cron: "49 21 * * *"  # Existing follow-main schedule.
-    - cron: "49 0-20,22-23 * * *"  # 📜 hourly: follow main only when the parent's AGENTS.md template moved
 
 permissions:
   contents: read
@@ -16,7 +15,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   python-result-parity:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
     name: Python result parity
     permissions:
       contents: read
@@ -52,7 +50,6 @@ jobs:
           retention-days: 14
 
   changes:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -94,7 +91,6 @@ jobs:
             }
 
   node:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
     name: Node-only (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
@@ -111,7 +107,6 @@ jobs:
       - run: node --test tests/xprobe.test.cjs
 
   vendor-locked:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
     name: Vendor locked baseline
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -140,7 +135,6 @@ jobs:
         run: python -S .vendor-sync-tools/tools/vendor_sync.py recreate --manifest vendor.lock.json
 
   actionlint:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
     permissions:
       contents: read
     uses: myon-bioinformatics/myon-bioinformatics/.github/workflows/reusable-actionlint.yml@main
@@ -148,7 +142,6 @@ jobs:
       enforce-rfp: true
 
   test:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
     name: pytest (${{ matrix.os }}, Python ${{ matrix.python }})
     needs: changes
     runs-on: ${{ matrix.os }}
@@ -217,7 +210,7 @@ jobs:
 
   failure-identity:
     needs: [changes, node, vendor-locked, actionlint, test, python-result-parity]
-    if: ${{ (!cancelled()) && github.event.schedule != '49 0-20,22-23 * * *' }}
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
       actions: read
@@ -235,6 +228,5 @@ jobs:
     permissions:
       contents: write
     with:
-      agents-check-cron: "49 0-20,22-23 * * *"
       node-version: "26.15.0"
       check: uv run --locked pytest -q
