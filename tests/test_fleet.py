@@ -239,7 +239,7 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     collector = jobs["failure-identity"]
     assert collector["needs"] == ["changes", "node", "vendor-locked", "actionlint", "test", "python-result-parity"]
-    assert collector["if"] == "${{ !cancelled() }}"
+    assert collector["if"] == "${{ !cancelled() && (github.event.schedule != '49 0-20,22-23 * * *' || contains(needs.*.result, 'failure')) }}"
     assert collector["permissions"] == {"contents": "read", "actions": "read"}
     assert collector["uses"] == fleet.PARENT + "/.github/workflows/reusable-junit-identity.yml@main"
     inputs = collector["with"]
@@ -252,8 +252,9 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
         for os_name in matrix["os"] for version in matrix["python"]
     ]
     parity = jobs["python-result-parity"]
-    # The collector always expects this report, including scheduled CI.
-    assert "if" not in parity
+    # The collector always expects this report, including the daily scheduled CI; the hourly
+    # AGENTS.md check skips both the report and the collector (unless something failed).
+    assert parity["if"] == "github.event.schedule != '49 0-20,22-23 * * *'"
     relocation = next(step for step in parity["steps"]
                       if step.get("name") == "Relocation acceptance (Python 3.12)")
     upload = next(step for step in parity["steps"]
@@ -284,7 +285,7 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
 
 def test_retired_runtime_lane_is_absorbed_by_primary_ci():
     doc = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
-    assert doc["on"]["schedule"] == [{"cron": "49 21 * * *"}]
+    assert doc["on"]["schedule"] == [{"cron": "49 21 * * *"}, {"cron": "49 0-20,22-23 * * *"}]
     job = doc["jobs"]["follow-main"]
     assert job["if"] == "github.event_name == 'schedule'"
     assert job["uses"].endswith("/reusable-follow-main.yml@main")
