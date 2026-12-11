@@ -78,7 +78,6 @@ jobs:
               "hidden_text": ["tests/test_hidden_text.py"],
               "load_config": ["tests/test_load_config.py"],
               "native_error_corpus": ["tests/test_native_error_corpus.py"],
-              "openxml_inspection": ["tests/test_openxml_inspection.py"],
               "portable_output": ["tests/test_portable_output.py"],
               "pytest_adapter": ["tests/test_pytest_adapter.py"],
               "pytest_receipt": ["tests/test_pytest_receipt.py"],

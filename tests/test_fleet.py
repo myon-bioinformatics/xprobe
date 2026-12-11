@@ -100,9 +100,9 @@ def test_stdlib_runtime_and_os_test_matrix_use_python_315():
 
 
 @pytest.mark.parametrize(("os_name", "run_all", "suites", "files", "coverage_gate"), [
-    ("Linux", "false", '["openxml_inspection"]', [], True),
-    ("macOS", "false", '["openxml_inspection","xprobe_cli"]',
-     ["tests/test_openxml_inspection.py", "tests/test_xprobe_cli.py"], False),
+    ("Linux", "false", '["config_discovery"]', [], True),
+    ("macOS", "false", '["config_discovery","xprobe_cli"]',
+     ["tests/test_config_discovery.py", "tests/test_xprobe_cli.py"], False),
     ("macOS", "true", "[]", [], True),
     ("Windows", "true", '["xprobe_cli"]', [], True),
     ("Windows", "false", '["xprobe_cli","removed"]', [], True),
