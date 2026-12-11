@@ -23,37 +23,7 @@ archives Dart/Kotlin/Swift observations and same-environment Python/Node results
 with source/run identities, original diagnostics and explicit unobserved cases.
 
 
-### Read-only XML inventory
-
-`openxml_relationship_target(relationship_member, target)` resolves internal OPC URIs without I/O.
-`openxml_relationships(xml_bytes, relationship_member)` returns ordered IDs, types, modes,
-resolved ZIP member names and findings using the same decoder as `inspect_openxml`.
-External URLs are not fetched or returned. Editing callers validate their selected type
-and existence against the package; xprobe does not mutate Office documents.
-
-`python -S xprobe.py --xml-inventory input.xml` (or `--xml-inventory -` for stdin)
-counts expanded XML element/attribute names, namespace declarations, text/CDATA
-runs, comments, processing instructions and mixed content without reporting
-text or ordinary attribute values. The bounded stdlib `xml_inventory(bytes)`
-API uses a single Expat pass, rejects DTDs and custom entities, and does not
-build a DOM. XML 1.0/UTF-8 only; defaults cap bytes, depth and content nodes.
-Use Ironmate for XML editing, JSON projection and extracting OOXML members.
-
-### Read-only OpenXML inspection
-
-\`xprobe.py --openxml slides.pptx\` reads a PPTX, XLSX, or DOCX archive and reports
-XML part names, root QName and element count, relationship count, and dangling
-internal relationship targets in JSON. The same standalone \`inspect_openxml(path_or_bytes)\`
-API works without Office, installation, or extraction. \`--max-bytes\` bounds each
-XML part (default 1 MB); API defaults also bound member count and total
-uncompressed ZIP size. Exit codes: 0 no findings, 1 structural findings,
-2 invalid or oversized ZIP/XML.
-
-This is **structural evidence, not Office rendering or an exhaustive OOXML
-validator**. It does not reveal document text, update a package, validate
-content-type mappings, or resolve rendered slide ordering. Ironmate owns
-OpenXML authoring/editing and domain-specific layout/editability checks;
-xprobe owns read-only inventory and general relationship checks.
+For native XML inventory, OOXML package inspection and editing, use [Ironmate](https://github.com/myon-bioinformatics/Ironmate). JUnit outcome evidence remains here.
 
 ## Design
 
