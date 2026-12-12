@@ -13,7 +13,7 @@ __version__ = "0.6.0"
 __all__ = ["collect", "directory_summary", "directory_inventory", "to_json", "to_markdown", "to_text",
            "command_inventory", "workspace_facts", "listener_ports", "diagnose",
            "network_facts", "container_facts", "probe", "probe_all", "hosts_facts", "no_proxy_covers",
-           "resource_facts", "session_facts", "process_facts", "process_peak_rss", "process_resident_rss", "runner_fingerprint", "runner_fingerprint_summary",
+           "resource_facts", "session_facts", "process_facts", "process_usage", "process_peak_rss", "process_resident_rss", "process_rss_snapshot", "runner_fingerprint", "runner_fingerprint_summary",
            "reach", "runtime_facts", "python_packages",
            "main"]
 
@@ -764,34 +764,76 @@ def process_facts(pid=None):
     return facts
 
 
-def process_peak_rss(*, scope="self"):
-    """Read the OS peak-RSS counter in bytes, without launching a process.
+def process_usage(*, scope="self"):
+    """Observe CPU seconds and peak RSS from one OS getrusage snapshot.
 
-    Linux reports KiB, macOS reports bytes. WSL uses the Linux counter.
-    The waited_children scope is the OS RUSAGE_CHILDREN observation, not a
-    concurrent process-tree sum or an isolated invocation measurement.
-    A lifetime high-water mark is not current RSS or Python allocation size.
-    Unsupported or failed observations have no numeric value.
+    Self and waited_children are cumulative OS counters, not elapsed time,
+    a concurrent tree sum, or an isolated invocation. Linux/WSL RSS uses
+    KiB, macOS bytes; other RSS units stay unmeasured. CPU and RSS fail
+    independently when a field is absent or malformed. No commands or
+    environment reads are performed.
     """
     if scope not in ("self", "waited_children"):
         raise ValueError("scope must be self or waited_children")
-    facts = {"scope": scope, "measured": False, "peak_rss_bytes": None,
-             "reason": None}
+    cpu = {"measured": False, "cpu_seconds": None, "reason": None}
+    rss = {"measured": False, "peak_rss_bytes": None, "reason": None}
+    result = {"scope": scope, "cpu": cpu, "peak_rss": rss}
     if sys.platform not in ("linux", "darwin"):
-        return {**facts, "reason": "unsupported_platform"}
+        rss["reason"] = "unsupported_platform"
     try:
         import resource
     except ImportError:
-        return {**facts, "reason": "unsupported_resource_module"}
+        cpu["reason"] = "unsupported_resource_module"
+        rss["reason"] = rss["reason"] or cpu["reason"]
+        return result
     try:
         who = resource.RUSAGE_SELF if scope == "self" else resource.RUSAGE_CHILDREN
-        rss = resource.getrusage(who).ru_maxrss
+        usage = resource.getrusage(who)
     except (OSError, ValueError, AttributeError) as error:
-        return {**facts, "reason": type(error).__name__}
-    if type(rss) is not int or rss < 0:
-        return {**facts, "reason": "invalid_counter"}
-    return {**facts, "measured": True,
-            "peak_rss_bytes": rss * (1024 if sys.platform == "linux" else 1)}
+        cpu["reason"] = type(error).__name__
+        rss["reason"] = rss["reason"] or cpu["reason"]
+        return result
+
+    import math
+    try:
+        parts = (usage.ru_utime, usage.ru_stime)
+        if not all(type(x) in (int, float) and math.isfinite(x) and x >= 0 for x in parts):
+            cpu["reason"] = "invalid_counter"
+        else:
+            seconds = float(sum(parts))
+            if math.isfinite(seconds):
+                cpu.update(measured=True, cpu_seconds=seconds)
+            else:
+                cpu["reason"] = "invalid_counter"
+    except AttributeError:
+        cpu["reason"] = "AttributeError"
+    except OverflowError:
+        cpu["reason"] = "invalid_counter"
+    if rss["reason"] is None:
+        try:
+            counter = usage.ru_maxrss
+        except AttributeError:
+            rss["reason"] = "AttributeError"
+        else:
+            if type(counter) is not int or counter < 0:
+                rss["reason"] = "invalid_counter"
+            else:
+                rss.update(measured=True, peak_rss_bytes=counter * (1024 if sys.platform == "linux" else 1))
+    return result
+
+
+def process_peak_rss(*, scope="self"):
+    """OS lifetime peak RSS in bytes; not current RSS or a process-tree sum.
+
+    The peak-only projection retains the explicit unsupported-platform
+    contract without attempting an OS read on unknown RSS units.
+    """
+    if scope not in ("self", "waited_children"):
+        raise ValueError("scope must be self or waited_children")
+    if sys.platform not in ("linux", "darwin"):
+        return {"scope": scope, "measured": False, "peak_rss_bytes": None,
+                "reason": "unsupported_platform"}
+    return {"scope": scope, **process_usage(scope=scope)["peak_rss"]}
 
 
 def process_resident_rss(pid=None, *, proc_root="/proc"):
@@ -826,6 +868,84 @@ def process_resident_rss(pid=None, *, proc_root="/proc"):
     if match is None:
         return {**facts, "reason": "invalid_counter"}
     return {**facts, "measured": True, "resident_rss_bytes": int(match[1]) * 1024}
+
+
+def process_rss_snapshot(*, proc_root="/proc", max_entries=32768):
+    """One bounded Linux/WSL scan of visible PID, PPID and current RSS.
+
+    Each numeric PID's stat file is read once; process names are neither
+    returned nor included in errors. The caller chooses a trusted proc root.
+    Rows are sequential observations, not an atomic snapshot or a process
+    identity guarantee. Even a complete scan cannot establish that hidden
+    processes are absent. RSS includes shared pages; summing or selecting
+    trees, repeated sampling and interval/peak calculation belong to callers.
+    """
+    if type(max_entries) is not int or max_entries <= 0:
+        raise ValueError("max_entries must be a positive integer")
+    result = {"complete": False, "visited": 0, "rows": [], "errors": {},
+              "reason": None}
+    if sys.platform != "linux":
+        result["reason"] = "unsupported_platform"
+        return result
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError) as error:
+        result["reason"] = type(error).__name__
+        return result
+    if type(page_size) is not int or page_size <= 0:
+        result["reason"] = "invalid_page_size"
+        return result
+
+    def record_error(reason):
+        errors = result["errors"]
+        errors[reason] = errors.get(reason, 0) + 1
+
+    root = Path(proc_root)
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if result["visited"] == max_entries:
+                    result["reason"] = "max_entries"
+                    break
+                result["visited"] += 1
+                if re.fullmatch(r"[1-9][0-9]{0,9}", entry.name) is None:
+                    continue
+                pid = int(entry.name)
+                if pid > 2**31 - 1:
+                    record_error("invalid_pid")
+                    continue
+                try:
+                    with (root / entry.name / "stat").open("rb") as stream:
+                        data = stream.read(65537)
+                except OSError as error:
+                    record_error(type(error).__name__)
+                    continue
+                if len(data) > 65536:
+                    record_error("stat_limit")
+                    continue
+                # comm can itself contain spaces, ')' or newlines. Parse only
+                # the PID prefix and numeric fields after its last ')'.
+                prefix, sep, tail = data.rpartition(b")")
+                fields = tail.split()
+                if (not sep or not prefix.startswith(str(pid).encode() + b" (")
+                        or not tail.startswith(b" ") or len(fields) < 22
+                        or re.fullmatch(rb"[0-9]{1,10}", fields[1]) is None
+                        or re.fullmatch(rb"[0-9]{1,20}", fields[21]) is None):
+                    record_error("invalid_stat")
+                    continue
+                ppid = int(fields[1])
+                if ppid > 2**31 - 1:
+                    record_error("invalid_stat")
+                    continue
+                result["rows"].append({"pid": pid, "ppid": ppid,
+                                       "resident_rss_bytes": int(fields[21]) * page_size})
+    except OSError as error:
+        result["reason"] = type(error).__name__
+    result["rows"].sort(key=lambda row: row["pid"])
+    if result["reason"] is None and result["errors"]:
+        result["reason"] = "partial"
+    result["complete"] = result["reason"] is None
+    return result
 
 
 def _read_soft(path):
