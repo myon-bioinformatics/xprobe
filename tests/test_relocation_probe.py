@@ -1496,3 +1496,85 @@ def test_remove_declared_bytecode_cache_from_real_xprobe(tmp_path, cli, source_a
     assert provider.read_bytes() == source_bytes
     assert cache.read_bytes() == original_cache
     assert entry.read_bytes() == original_entry
+
+
+@pytest.mark.parametrize(
+    "invalidation_mode, check_policy, expected_origin, expected_status",
+    [
+        ("CHECKED_HASH", "default", b"source", "pass"),
+        ("UNCHECKED_HASH", "default", b"stale", "output_changed"),
+        ("UNCHECKED_HASH", "always", b"source", "pass"),
+    ],
+)
+def test_remove_stale_bytecode_cache_observes_output_change(
+    tmp_path, cli, invalidation_mode, check_policy, expected_origin, expected_status,
+):
+    import importlib.util
+    import py_compile
+    import sys
+    from hashlib import sha256
+
+    # Compile a deliberately stale test-only copy of the actual provider.
+    # -B prevents writes, not reads of unchecked-hash bytecode.
+    canonical = Path(__file__).resolve().parents[1] / "xprobe.py"
+    source_bytes = canonical.read_bytes()
+    provider = tmp_path / "provider.py"
+    provider.write_bytes(source_bytes + b"\nCACHE_ORIGIN = 'stale'\n")
+    cache = Path(importlib.util.cache_from_source(str(provider)))
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    py_compile.compile(
+        str(provider), cfile=str(cache), doraise=True,
+        invalidation_mode=getattr(py_compile.PycInvalidationMode, invalidation_mode),
+    )
+    provider.write_bytes(source_bytes + b"\nCACHE_ORIGIN = 'source'\n")
+    entry = tmp_path / "entry.py"
+    entry.write_bytes(
+        b"from provider import CACHE_ORIGIN, rename_python_names\n"
+        b"assert rename_python_names(b'old = 42\\n', {'old': 'new'}) == b'new = 42\\n'\n"
+        b"print(CACHE_ORIGIN)\n"
+    )
+    cache_name = cache.relative_to(tmp_path).as_posix()
+    originals = {name: (tmp_path / name).read_bytes()
+                 for name in ("entry.py", "provider.py", cache_name)}
+    observations, roots = [], []
+
+    def observe(workspace, placements):
+        roots.append(workspace)
+        staged = {path.relative_to(workspace).as_posix()
+                  for path in workspace.rglob("*") if path.is_file()}
+        assert staged == set(placements)
+        assert (workspace / "provider.py").read_bytes() == originals["provider.py"]
+        result = cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B",
+                         "--check-hash-based-pycs", check_policy, str(placements["entry.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=20, max_output_bytes=16384,
+        )
+        observations.append((result.returncode, result.stdout, result.stderr))
+        # The interpreter must not repair or recreate the cache.
+        assert {path.relative_to(workspace).as_posix()
+                for path in workspace.rglob("*") if path.is_file()} == staged
+        assert all(path.read_bytes() == originals[name] for name, path in placements.items())
+        return result.stdout
+
+    report = relocation_probe(
+        tmp_path, {name: name for name in originals},
+        observe=observe, delete_files=[cache_name],
+    )
+    assert report["schema"] == "xprobe-deletion/1"
+    assert report["candidate_attempted"] is True
+    assert report["status"] == expected_status
+    assert report["error_type"] is None
+    assert report["mutation_plan"]["files_removed"] == 1
+    assert report["mutation_plan"]["relative_paths_changed"] == 0
+    assert report["mutation_plan"]["contents_changed"] == 0
+    assert report["baseline_snapshot_sha256"] != report["candidate_snapshot_sha256"]
+    assert len(observations) == len(roots) == 2
+    newline = b"\r\n" if os.name == "nt" else b"\n"
+    assert observations == [(0, expected_origin + newline, b""), (0, b"source" + newline, b"")]
+    assert report["baseline_sha256"] == sha256(observations[0][1]).hexdigest()
+    assert report["candidate_sha256"] == sha256(observations[1][1]).hexdigest()
+    assert (report["baseline_sha256"] == report["candidate_sha256"]) == (expected_status == "pass")
+    assert all(not root.exists() for root in roots)
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+    assert canonical.read_bytes() == source_bytes
