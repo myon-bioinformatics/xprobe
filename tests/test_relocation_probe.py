@@ -1417,3 +1417,82 @@ def test_ast_mutation_catalog_rejects_compiler_invalid_candidate():
     compile(source, "<source>", "exec", dont_inherit=True)
     with pytest.raises(ValueError, match="constant-0 does not compile"):
         python_ast_mutation_catalog(source)
+
+
+@pytest.mark.parametrize("source_available", [True, False], ids=["source-cache", "bytecode-only"])
+def test_remove_declared_bytecode_cache_from_real_xprobe(tmp_path, cli, source_available):
+    import importlib.util
+    import py_compile
+    import sys
+
+    # Compile the actual single-file provider, not a synthetic substitute.
+    # A source-backed cache is optional; an adjacent sourceless .pyc is a
+    # required distribution input and must not be mistaken for dead cache.
+    provider = tmp_path / "provider.py"
+    source_bytes = Path(__file__).resolve().parents[1].joinpath("xprobe.py").read_bytes()
+    provider.write_bytes(source_bytes)
+    entry = tmp_path / "entry.py"
+    entry.write_bytes(
+        b"from provider import rename_python_names\n"
+        b"assert rename_python_names(b'old = 42\\n', {'old': 'new'}) == b'new = 42\\n'\n"
+        b"print(42)\n"
+    )
+    cache = (Path(importlib.util.cache_from_source(str(provider)))
+             if source_available else tmp_path / "provider.pyc")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    py_compile.compile(str(provider), cfile=str(cache), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+    cache_name = cache.relative_to(tmp_path).as_posix()
+    files = {name: name for name in ("entry.py", cache_name)}
+    if source_available:
+        files["provider.py"] = "provider.py"
+    original_cache = cache.read_bytes()
+    original_entry = entry.read_bytes()
+    roots, observations = [], []
+
+    def observe(workspace, placements):
+        roots.append(workspace)
+        present = cache_name in placements
+        assert (workspace / cache_name).is_file() == present
+        assert (workspace / "provider.py").is_file() == source_available
+        assert sorted(path.relative_to(workspace).as_posix()
+                      for path in workspace.rglob("*.pyc")) == ([cache_name] if present else [])
+        result = cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["entry.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace, PYTHONPATH=str(tmp_path)),
+            stdin=b"", timeout=20, max_output_bytes=16384, allowed_codes=(0, 1),
+        )
+        observations.append((present, result.returncode, result.stdout, result.stderr))
+        # -B prohibits regeneration; the removed input must stay absent.
+        assert sorted(path.relative_to(workspace).as_posix()
+                      for path in workspace.rglob("*.pyc")) == ([cache_name] if present else [])
+        if result.returncode:
+            raise RuntimeError("child import failed")
+        return result.stdout
+
+    report = relocation_probe(tmp_path, files, observe=observe, delete_files=[cache_name])
+    assert report["schema"] == "xprobe-deletion/1"
+    assert report["candidate_attempted"] is True
+    assert report["mutation_plan"]["files_removed"] == 1
+    assert report["mutation_plan"]["relative_paths_changed"] == 0
+    assert report["mutation_plan"]["contents_changed"] == 0
+    assert report["baseline_snapshot_sha256"] != report["candidate_snapshot_sha256"]
+    assert report["deleted_files"] == [cache_name]
+    assert len(observations) == len(roots) == 2
+    baseline = observations[0][2]
+    assert baseline in (b"42\n", b"42\r\n")
+    assert observations[0] == (True, 0, baseline, b"")
+    if source_available:
+        assert report["status"] == "pass"
+        assert report["baseline_sha256"] == report["candidate_sha256"]
+        assert observations[1] == (False, 0, baseline, b"")
+    else:
+        assert report["status"] == "deletion_failed"
+        assert report["candidate_sha256"] is None
+        assert observations[1][:3] == (False, 1, b"")
+        assert b"ModuleNotFoundError" in observations[1][3]
+        assert b"provider" in observations[1][3]
+    assert all(not root.exists() for root in roots)
+    assert provider.read_bytes() == source_bytes
+    assert cache.read_bytes() == original_cache
+    assert entry.read_bytes() == original_entry
