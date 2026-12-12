@@ -170,3 +170,28 @@ measurement has been regenerated. The offline tests validate these frozen bytes
 and continue to replay outcomes and selection invariants with current code.
 The runtime integration changes the Node floor and launchers, not the measured
 selector protocol or the archived 500 rows.
+
+## Current RSS observation and measured runner provenance
+
+The current worker obtains process peak RSS through the already locked
+[`yourself.process_peak_rss()`](https://github.com/myon-bioinformatics/yourself/blob/18093c4b7e1ef00fa9e8d67f7b38e37ec47e6c4c/yourself.py).
+It uses the same `cli_args.load_vendored` module registration as the factor
+selection benchmark. Observation still occurs after the timed selections and
+tracemalloc collection. RSS includes the whole process, including the observation
+provider; CPU samples and Python allocation peaks retain their existing scopes.
+`worker_peak_rss_bytes` preserves measured zero and null, while
+`worker_peak_rss_reason` explains an unavailable observation. Fresh receipts keep
+the existing schema and include the provider, loader and vendor-lock bytes in
+`source_sha256` so their observation implementation can be identified.
+
+The original measured runner is retained byte-for-byte in
+`tests/fixtures/experiment-consumer-selection-measured.py` for source-hash
+verification. Its SHA-256 remains
+`957fdc82f380ddc64944d29690a86d33b426fcd8f8d416cf423fd0442dd3af86`.
+The archive's `scripts/experiment_consumer_selection.py` source identity resolves
+to that historical fixture, as its `xprobe.py` identity already does. Neither the
+500 archived rows nor their hashes are regenerated or relabeled. Both historical
+sources reject tampering in the offline regression, and `.gitattributes` keeps
+their acquired line endings on every OS. The maintained CLI and worker tests use
+`scripts/experiment_consumer_selection.py`; the historical runner is hash-only
+evidence and is not an executable compatibility entry.

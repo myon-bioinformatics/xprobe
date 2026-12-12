@@ -117,11 +117,9 @@ def worker(size, method, budget, seed):
     select(cases, matrix, method, budget, seed)
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    try:
-        import resource
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
-    except ImportError:
-        rss = None  # Windows: unavailable, never reported as zero
+    rss = xprobe._cli_args_module().load_vendored(
+        'xprobe_benchmark_yourself', ROOT / 'vendor/yourself.py'
+    ).process_peak_rss()
     observations = replay(selected)
     detecting = [r['id'] for r in observations if not r['old']['matches_expected']]
     covered = sum(any(c['factor_bits'] & p['bits'] == p['bits'] for c in selected) for p in matrix['uncovered_pairs'])
@@ -131,7 +129,8 @@ def worker(size, method, budget, seed):
         failing_input_count=len(detecting), selected_input_count=len(selected),
         covered_pairs=covered, target_pairs=len(matrix['uncovered_pairs']),
         cpu_ns_samples=samples, cpu_ns_median=statistics.median(samples),
-        tracemalloc_peak_bytes=peak, worker_peak_rss_bytes=rss,
+        tracemalloc_peak_bytes=peak, worker_peak_rss_bytes=rss['peak_rss_bytes'],
+        worker_peak_rss_reason=rss['reason'],
         exact_eligibility_excluded=0, budget_excluded=size-len(selected),
         approximation_prepruned=0,
         approximation_omitted_ids=[c['id'] for c in cases if c not in selected] if method.startswith('binary') else [],
@@ -164,7 +163,10 @@ def main():
         return json.loads(r.stdout)
     with ThreadPoolExecutor(max_workers=a.jobs) as pool:
         rows = list(pool.map(run, jobs))
-    hashes = {str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest() for f in (Path(__file__), ROOT/'scripts/binary_selection_model.py', ROOT/'xprobe.py', ROOT/'tests/fixtures/rulebook-old.py', ROOT/'tests/fixtures/rulebook-fixed.py')}
+    sources = (Path(__file__), ROOT/'scripts/binary_selection_model.py', ROOT/'xprobe.py',
+               ROOT/'tests/fixtures/rulebook-old.py', ROOT/'tests/fixtures/rulebook-fixed.py',
+               ROOT/'vendor/yourself.py', ROOT/'vendor/cli_args.py', ROOT/'vendor.lock.json')
+    hashes = {str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sources}
     data = dict(schema='xprobe.consumer-selection.v1', concurrent_workers=a.jobs, python=sys.version, platform=platform.platform(), source_sha256=hashes,
         rows=rows, replay={str(n):replay(population(n)[0]) for n in (128,512)})
     a.output.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
