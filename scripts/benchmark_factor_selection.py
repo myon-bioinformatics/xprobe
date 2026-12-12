@@ -78,12 +78,10 @@ def measure(method, budget, seed, repeats, batch):
     report = generate()
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    try:
-        import resource
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        rss_bytes = rss if sys.platform == 'darwin' else rss * 1024
-    except ImportError:
-        rss_bytes = None
+    rss = xprobe._cli_args_module().load_vendored(
+        'xprobe_benchmark_yourself',
+        Path(__file__).resolve().parents[1] / 'vendor/yourself.py'
+    ).process_peak_rss()
     covered = pair_coverage(report)
     total = len(report['matrix']['uncovered_pairs'])
     return {'method': method, 'budget': budget, 'seed': seed,
@@ -96,7 +94,8 @@ def measure(method, budget, seed, repeats, batch):
             'wall_ns_per_call_samples': wall, 'cpu_ns_per_call_samples': cpu,
             'wall_ns_per_call_median': statistics.median(wall),
             'cpu_ns_per_call_median': statistics.median(cpu),
-            'tracemalloc_peak_bytes': peak, 'process_peak_rss_bytes': rss_bytes,
+            'tracemalloc_peak_bytes': peak, 'process_peak_rss_bytes': rss['peak_rss_bytes'],
+            'process_peak_rss_reason': rss['reason'],
             'consumer': consumer_check(report['cases'])}
 
 
