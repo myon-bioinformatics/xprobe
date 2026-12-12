@@ -374,6 +374,63 @@ def test_worker_separates_exclusions_and_actual_defect():
     assert len(row['cpu_ns_samples']) == 3
 
 
+@pytest.mark.parametrize('value,reason', [(0, None), (12345, None),
+                                         (None, 'unsupported_platform'),
+                                         (None, 'PermissionError')])
+def test_consumer_worker_uses_one_canonical_rss_observation(monkeypatch, value, reason):
+    from unittest.mock import Mock
+
+    provider = load_vendored('xprobe_benchmark_yourself', 'vendor/yourself.py')
+    def after_allocations():
+        assert not experiment.tracemalloc.is_tracing()
+        return {'peak_rss_bytes': value, 'reason': reason}
+    observe = Mock(side_effect=after_allocations)
+    monkeypatch.setattr(provider, 'process_peak_rss', observe)
+    row = experiment.worker(128, 'greedy', 1, 0)
+    observe.assert_called_once_with()
+    assert row['worker_peak_rss_bytes'] == value
+    assert row['worker_peak_rss_reason'] == reason
+    assert row['selected_input_count'] == 1
+    assert row['selected_input_count'] + row['budget_excluded'] == 128
+
+
+def test_consumer_worker_real_stdlib_rss(tmp_path):
+    result = run_command(Command((sys.executable, '-S', str(ROOT / 'scripts/experiment_consumer_selection.py'),
+                                  '--worker', '128', 'greedy', '1', '0')),
+                         cwd=tmp_path, check=True, timeout=30)
+    row = json.loads(result.stdout)
+    if sys.platform in ('linux', 'darwin'):
+        assert row['worker_peak_rss_bytes'] > 0
+        assert row['worker_peak_rss_reason'] is None
+    else:
+        assert row['worker_peak_rss_bytes'] is None
+        assert row['worker_peak_rss_reason'] == 'unsupported_platform'
+    assert row['selected_input_count'] == 1
+    assert row['historical_defects_total'] == 1
+    assert len(row['cpu_ns_samples']) == 3
+
+
+def test_current_consumer_receipt_records_observation_sources(tmp_path, monkeypatch):
+    output = tmp_path / 'current-receipt.json'
+    # Exercise real isolated workers with one method/seed, without rerunning the
+    # historical 500-condition timing matrix or changing its archived receipt.
+    monkeypatch.setattr(experiment, 'METHODS', ('seeded',))
+    monkeypatch.setattr(experiment, 'SEEDS', (0,))
+    monkeypatch.setattr(sys, 'argv', ['experiment', '--jobs', '1', '--output', str(output)])
+    experiment.main()
+    receipt = json.loads(output.read_text())
+    assert receipt['schema'] == 'xprobe.consumer-selection.v1'
+    assert len(receipt['rows']) == 10
+    assert all(row['method'] == 'seeded' and row['seed'] == 0 for row in receipt['rows'])
+    lock = json.loads((ROOT / 'vendor.lock.json').read_text())
+    for source in ('vendor/yourself.py', 'vendor/cli_args.py', 'vendor.lock.json'):
+        digest = hashlib.sha256((ROOT / source).read_bytes()).hexdigest()
+        assert receipt['source_sha256'][str(Path(source))] == digest
+        if source != 'vendor.lock.json':
+            entry = next(row for row in lock['files'] if row['destination'] == source)
+            assert digest == entry['sha256']
+
+
 @pytest.mark.parametrize('kind,blob', [
     ('old', 'edc3e4bfdfcac197c171a0173c7b4a666e3ffa0a'),
     ('fixed', 'ecde76e000e32f98ee3a3f3c5a722bb462e73f26')])
@@ -388,10 +445,13 @@ def test_saved_evidence_consistent_with_exact_replay():
     data = json.loads(gzip.decompress((ROOT/'docs/experiments/consumer-selection.json.gz').read_bytes()))
     assert len(data['rows']) == 500
     assert len({(r['size'],r['method'],r['budget'],r['seed']) for r in data['rows']}) == 500
+    measured_sources = {
+        'xprobe.py': 'tests/fixtures/xprobe-consumer-selection-measured.py',
+        'scripts/experiment_consumer_selection.py': 'tests/fixtures/experiment-consumer-selection-measured.py',
+    }
     for filename, digest in data['source_sha256'].items():
         # Historical timing provenance is frozen, not relabeled after runtime changes.
-        source_path = ('tests/fixtures/xprobe-consumer-selection-measured.py'
-                       if filename == 'xprobe.py' else filename)
+        source_path = measured_sources.get(filename, filename)
         source = (ROOT/source_path).read_bytes()
         # Permit Git's LF/CRLF checkout translation for code, not fixture bytes.
         if not source_path.startswith('tests/fixtures/'):
@@ -437,11 +497,13 @@ def test_archived_measurement_bytes_remain_frozen():
     assert hashlib.sha256(archive).hexdigest() == '7d9b6a3149b162898f6e290a90d79dc3d1ad3e06336c0a4832c88cfb450a1818'
 
 
-def test_saved_provenance_rejects_mutated_historical_source(monkeypatch):
+@pytest.mark.parametrize('filename', ['xprobe-consumer-selection-measured.py',
+                                     'experiment-consumer-selection-measured.py'])
+def test_saved_provenance_rejects_mutated_historical_source(monkeypatch, filename):
     original = Path.read_bytes
     def altered(path):
         data = original(path)
-        if path.name == 'xprobe-consumer-selection-measured.py':
+        if path.name == filename:
             return data + b'\n# mutation: not the measured source\n'
         return data
     monkeypatch.setattr(Path, 'read_bytes', altered)
