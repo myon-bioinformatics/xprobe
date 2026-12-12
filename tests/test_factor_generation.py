@@ -447,3 +447,36 @@ def test_saved_provenance_rejects_mutated_historical_source(monkeypatch):
     monkeypatch.setattr(Path, 'read_bytes', altered)
     with pytest.raises(AssertionError):
         test_saved_evidence_consistent_with_exact_replay()
+
+@pytest.mark.parametrize('value,reason', [(0, None), (12345, None),
+                                          (None, 'unsupported_platform'),
+                                          (None, 'PermissionError')])
+def test_factor_benchmark_uses_one_canonical_rss_observation(monkeypatch, value, reason):
+    from scripts import benchmark_factor_selection as benchmark
+    from unittest.mock import Mock
+    provider = xprobe._cli_args_module().load_vendored(
+        'xprobe_benchmark_yourself',
+        Path(xprobe.__file__).resolve().parent / 'vendor/yourself.py')
+    observe = Mock(return_value={'peak_rss_bytes': value, 'reason': reason})
+    monkeypatch.setattr(provider, 'process_peak_rss', observe)
+    row = benchmark.measure('greedy', 1, 0, 1, 1)
+    observe.assert_called_once_with()
+    assert row['process_peak_rss_bytes'] == value
+    assert row['process_peak_rss_reason'] == reason
+    assert row['consumer']['mismatches'] == []
+
+
+def test_factor_benchmark_real_stdlib_worker_rss():
+    script = Path(xprobe.__file__).resolve().parent / 'scripts/benchmark_factor_selection.py'
+    result = subprocess.run(
+        [sys.executable, '-S', str(script), '--worker', 'greedy', '1', '0',
+         '--repeats', '1', '--batch', '1'],
+        capture_output=True, text=True, check=True, timeout=30)
+    row = json.loads(result.stdout)
+    if sys.platform in ('linux', 'darwin'):
+        assert row['process_peak_rss_bytes'] > 0
+        assert row['process_peak_rss_reason'] is None
+    else:
+        assert row['process_peak_rss_bytes'] is None
+        assert row['process_peak_rss_reason'] == 'unsupported_platform'
+    assert row['consumer']['mismatches'] == []
