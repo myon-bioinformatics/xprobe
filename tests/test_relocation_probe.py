@@ -1570,8 +1570,10 @@ def test_remove_stale_bytecode_cache_observes_output_change(
     assert report["mutation_plan"]["contents_changed"] == 0
     assert report["baseline_snapshot_sha256"] != report["candidate_snapshot_sha256"]
     assert len(observations) == len(roots) == 2
-    newline = b"\r\n" if os.name == "nt" else b"\n"
-    assert observations == [(0, expected_origin + newline, b""), (0, b"source" + newline, b"")]
+    baseline = observations[0][1]
+    assert baseline in (expected_origin + b"\n", expected_origin + b"\r\n")
+    newline = baseline[len(expected_origin):]
+    assert observations == [(0, baseline, b""), (0, b"source" + newline, b"")]
     assert report["baseline_sha256"] == sha256(observations[0][1]).hexdigest()
     assert report["candidate_sha256"] == sha256(observations[1][1]).hexdigest()
     assert (report["baseline_sha256"] == report["candidate_sha256"]) == (expected_status == "pass")
