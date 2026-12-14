@@ -747,6 +747,44 @@ def test_import_deletion_rejects_unsupported_sites_before_observation(tmp_path, 
     assert path.read_bytes() == data
 
 
+@pytest.mark.parametrize("data, options, reject", [
+    (b'import os\n"not a module docstring"\n', {"python_import_deletions": {"entry.py": ["os"]}}, True),
+    (b'def obsolete(): pass\r\n"not a module docstring"\r\n',
+     {"python_deletions": {"entry.py": ["obsolete"]}}, True),
+    (b'import os\n""\n', {"python_import_deletions": {"entry.py": ["os"]}}, True),
+    (b'import os\ndef obsolete(): pass\n"not a module docstring"\n',
+     {"python_import_deletions": {"entry.py": ["os"]},
+      "python_deletions": {"entry.py": ["obsolete"]}}, True),
+    (b'"real module docstring"\nimport os\nvalue = 42\n',
+     {"python_import_deletions": {"entry.py": ["os"]}}, False),
+    (b'import os\nvalue = 42\n"not a module docstring"\n',
+     {"python_import_deletions": {"entry.py": ["os"]}}, False),
+])
+def test_statement_deletion_does_not_promote_module_docstring(tmp_path, options, data, reject):
+    path = tmp_path / "entry.py"
+    path.write_bytes(data)
+    observed = []
+
+    def observe(workspace, placements):
+        namespace = {"__doc__": None}
+        exec(compile(placements["entry.py"].read_bytes(), "entry.py", "exec"), namespace)
+        observed.append((workspace, namespace["__doc__"]))
+        return repr(namespace["__doc__"]).encode("utf-8")
+
+    if reject:
+        with pytest.raises(ValueError, match="deletion changes module docstring"):
+            relocation_probe(tmp_path, {"entry.py": "entry.py"}, observe=observe, **options)
+        assert observed == []
+    else:
+        result = relocation_probe(tmp_path, {"entry.py": "entry.py"}, observe=observe, **options)
+        expected = "real module docstring" if data.startswith(b'"') else None
+        assert result["status"] == "pass" and result["candidate_attempted"] is True
+        assert result["mutation_plan"]["contents_changed"] == 1
+        assert [doc for _, doc in observed] == [expected, expected]
+        assert all(not root.exists() for root, _ in observed)
+    assert path.read_bytes() == data
+
+
 def test_import_deletion_reuses_statement_mutation_with_definition(tmp_path):
     path = tmp_path / "entry.py"
     original = b"import os.path as path\r\nfrom os import (\r\n    getcwd as cwd,\r\n)\r\ndef unused(): pass\r\nvalue = 42\r\n"
