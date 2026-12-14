@@ -13,7 +13,7 @@ __version__ = "0.6.0"
 __all__ = ["collect", "directory_summary", "directory_inventory", "to_json", "to_markdown", "to_text",
            "command_inventory", "workspace_facts", "listener_ports", "diagnose",
            "network_facts", "container_facts", "probe", "probe_all", "hosts_facts", "no_proxy_covers",
-           "resource_facts", "session_facts", "process_facts", "process_usage", "process_peak_rss", "process_resident_rss", "process_rss_snapshot", "runner_fingerprint", "runner_fingerprint_summary",
+           "resource_facts", "cgroup_v2_facts", "session_facts", "process_facts", "process_usage", "process_peak_rss", "process_resident_rss", "process_rss_snapshot", "runner_fingerprint", "runner_fingerprint_summary",
            "reach", "runtime_facts", "python_packages",
            "main"]
 
@@ -635,6 +635,69 @@ def _read(path):
         return None
 
 
+_CGROUP_V2_FIELDS = ("cpu.stat", "cpu.max", "memory.current", "memory.peak",
+                     "memory.max", "memory.events")
+
+
+def cgroup_v2_facts(root, *, fields=_CGROUP_V2_FIELDS):
+    """Read only requested cgroup v2 counters in an explicitly supplied scope.
+
+    Each selected file is read at most once, without discovering a host path.
+    Explicit roots also support offline fixtures on any OS. Values are sequential
+    observations, not an atomic snapshot, host RAM, or proof of cgroup identity.
+    A missing scope, denied read or malformed counter is not a measured zero.
+    """
+    names = tuple(dict.fromkeys(fields))
+    if any(name not in _CGROUP_V2_FIELDS for name in names):
+        raise ValueError("unknown cgroup v2 field")
+    if root is None:
+        reason = "not_observed" if sys.platform == "linux" else "unsupported_platform"
+        return {name: _soft_err(reason) for name in names}
+    root = Path(root)
+    result = {}
+    for name in names:
+        try:
+            with (root / name).open("rb") as stream:
+                data = stream.read(65537)
+            if len(data) > 65536:
+                result[name] = _soft_err("observation_limit")
+                continue
+            value = _parse_cgroup_v2(name, data.decode("ascii").strip())
+            result[name] = _soft_ok(value)
+        except OSError as error:
+            result[name] = _soft_err(type(error).__name__)
+        except ValueError:
+            result[name] = _soft_err("invalid_counter")
+    return result
+
+
+def _parse_cgroup_v2(name, text):
+    def nonnegative(value):
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError("invalid counter")
+        return int(value)
+
+    if name in ("cpu.stat", "memory.events"):
+        result = {}
+        for line in text.splitlines():
+            key, number = line.split()
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", key) or key in result:
+                raise ValueError("invalid counter key")
+            result[key] = nonnegative(number)
+        if not result:
+            raise ValueError("empty counter")
+        return result
+    if name == "cpu.max":
+        quota, period = text.split()
+        quota = None if quota == "max" else nonnegative(quota)
+        period = nonnegative(period)
+        if period == 0 or quota == 0:
+            raise ValueError("invalid quota")
+        return {"quota_usec": quota, "period_usec": period}
+    return "max" if name == "memory.max" and text == "max" else nonnegative(text)
+
+
+
 def resource_facts(*, proc_root="/proc", cgroup_root="/sys/fs/cgroup"):
     """CPU, memory, load, uptime, container (cgroup v1/v2) limits, open-file limit."""
     proc, cg = Path(proc_root), Path(cgroup_root)
@@ -660,8 +723,10 @@ def resource_facts(*, proc_root="/proc", cgroup_root="/sys/fs/cgroup"):
     uptime = (_read(proc / "uptime") or "").split()
     if uptime:
         try:
-            facts["uptime_seconds"] = int(float(uptime[0]))
-        except ValueError:
+            seconds = float(uptime[0])
+            if seconds >= 0:
+                facts["uptime_seconds"] = int(seconds)
+        except (ValueError, OverflowError):
             pass
     # cgroup v2 then v1; "max" or a huge v1 sentinel means unlimited (None).
     memory = _read(cg / "memory.max") or _read(cg / "memory" / "memory.limit_in_bytes")
