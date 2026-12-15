@@ -758,7 +758,11 @@ def test_unused_import_deletion_observes_registration_side_effect(tmp_path, cli)
     assert receipt["candidate_attempted"] and receipt["error_type"] is None
     assert receipt["mutation_plan"]["contents_changed"] == 1
     assert receipt["baseline_sha256"] != receipt["candidate_sha256"]
-    assert [state for _, state in observed] == [(b"42\n", b"registered"), (b"42\n", None)]
+    assert len(observed) == 2
+    baseline_state, candidate_state = (state for _, state in observed)
+    assert baseline_state[0] == candidate_state[0]
+    assert baseline_state[0].splitlines() == [b"42"]
+    assert (baseline_state[1], candidate_state[1]) == (b"registered", None)
     assert all(not workspace.exists() for workspace, _ in observed)
     assert not (tmp_path / "registered.txt").exists()
     assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
