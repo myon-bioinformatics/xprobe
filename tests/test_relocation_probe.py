@@ -729,6 +729,45 @@ def test_import_deletion_observes_real_consumer(tmp_path, cli, consumer, status)
         assert result["error_type"] == "CalledProcessError"
 
 
+def test_unused_import_deletion_observes_registration_side_effect(tmp_path, cli):
+    """Equal stdout cannot establish that an import's side effect is redundant."""
+    import sys
+
+    originals = {
+        "registration.py": b"from pathlib import Path\nPath('registered.txt').write_bytes(b'registered')\n",
+        "entry.py": b"import registration\nprint(42)\n",
+    }
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+    observed = []
+
+    def observe(workspace, placements):
+        result = cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["entry.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=10, max_output_bytes=4096,
+        )
+        marker = workspace / "registered.txt"
+        state = (result.stdout, marker.read_bytes() if marker.is_file() else None)
+        observed.append((workspace, state))
+        return repr(state).encode("ascii")
+
+    receipt = relocation_probe(tmp_path, {name: name for name in originals},
+                               observe=observe, python_import_deletions={"entry.py": ["registration"]})
+    assert receipt["status"] == "output_changed"
+    assert receipt["candidate_attempted"] and receipt["error_type"] is None
+    assert receipt["mutation_plan"]["contents_changed"] == 1
+    assert receipt["baseline_sha256"] != receipt["candidate_sha256"]
+    assert len(observed) == 2
+    baseline_state, candidate_state = (state for _, state in observed)
+    assert baseline_state[0] == candidate_state[0]
+    assert baseline_state[0].splitlines() == [b"42"]
+    assert (baseline_state[1], candidate_state[1]) == (b"registered", None)
+    assert all(not workspace.exists() for workspace, _ in observed)
+    assert not (tmp_path / "registered.txt").exists()
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+
+
 @pytest.mark.parametrize("data, binding", [
     (b"import os, sys\n", "os"),
     (b"import os\nimport os.path\n", "os"),
