@@ -76,16 +76,16 @@
     {
       "repository": "myon-bioinformatics/yourself",
       "ref": "main",
-      "commit": "919c415cd1bc1534c8b482a7946b1eebc0d7e4de",
+      "commit": "c4c61080507537bedd589acfc1338b228e8118ca",
       "source": "yourself.py",
       "destination": "vendor/yourself.py",
-      "blob_sha": "1625cc8a422f2bafa14924d4849f9d93d8ef2a4c",
-      "sha256": "5201e81521fa458b276e4e298a572e3e77c56e17f7855f33328c1a4517e6eb57"
+      "blob_sha": "dbdfaf292121612638bad1386bfd5147d57db3dd",
+      "sha256": "a1f6bfe11b38b3b4072ab961fecf0debd383c1e6610ddabcc8914473bf1b30b9"
     },
     {
       "repository": "myon-bioinformatics/yourself",
       "ref": "main",
-      "commit": "919c415cd1bc1534c8b482a7946b1eebc0d7e4de",
+      "commit": "c4c61080507537bedd589acfc1338b228e8118ca",
       "source": "LICENSE",
       "destination": "vendor/yourself-LICENSE",
       "blob_sha": "4ec4989b801bf1a3df6184d21f79e6e7ed5931f6",
