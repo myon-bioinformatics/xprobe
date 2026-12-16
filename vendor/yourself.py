@@ -261,8 +261,14 @@ def command_inventory(names=None, *, versions=False, timeout=2, environ=None):
                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                               timeout=timeout, check=False, env=environ)
                     # Only a numeric version escapes the observation boundary.
-                    output = (observed.stdout + b'\n' + observed.stderr)[:8192]
-                    version = re.search(rb'(?<![\w.])v?(\d+(?:\.\d+){1,3})(?![\w.])', output)
+                    if name == 'node':
+                        # Node's fixed version command emits a single v-prefixed
+                        # version on stdout; diagnostic numbers are not evidence.
+                        version = (re.fullmatch(rb'v(\d+(?:\.\d+){1,3})', observed.stdout.strip())
+                                   if len(observed.stdout) <= 8192 else None)
+                    else:
+                        output = (observed.stdout + b'\n' + observed.stderr)[:8192]
+                        version = re.search(rb'(?<![\w.])v?(\d+(?:\.\d+){1,3})(?![\w.])', output)
                     if observed.returncode:
                         item['status'] = 'nonzero_exit'
                     elif version:
