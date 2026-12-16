@@ -742,7 +742,9 @@ def resource_facts(*, proc_root="/proc", cgroup_root="/sys/fs/cgroup"):
             if number < 2 ** 64:
                 facts[target] = number
     loadavg = (_read(proc / "loadavg") or "").split()
-    if len(loadavg) >= 3:
+    # Preserve the observed decimal strings; a malformed triplet is not load data.
+    if len(loadavg) >= 3 and all(re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,20})?", token)
+                                 for token in loadavg[:3]):
         facts["load"] = loadavg[:3]
     uptime = (_read(proc / "uptime") or "").split()
     if uptime:
