@@ -1923,17 +1923,22 @@ def to_text(facts):
         put(name, value)
     res = facts.get("resources")
     if res is not None:
-        put("cpus", "%s (usable %s, cgroup limit %s)" % (res["cpus"], res["usable_cpus"], res["cpu_limit"] or "none"))
-        if res["memory_total_bytes"]:
-            put("memory", "%s available of %s (cgroup limit %s, swap %s)" % (
-                _gib(res["memory_available_bytes"] or 0), _gib(res["memory_total_bytes"]),
-                _gib(res["memory_limit_bytes"]) if res["memory_limit_bytes"] else "none",
-                _gib(res["swap_total_bytes"] or 0)))
+        # None is not a measured zero; the existing limit fields also use
+        # None for unlimited, so do not infer either state from that value.
+        limit_unknown = "unobserved or unlimited"
+        put("cpus", "%s (usable %s, cgroup limit %s)" % (
+            res["cpus"], res["usable_cpus"],
+            res["cpu_limit"] if res["cpu_limit"] is not None else limit_unknown))
+        memory = lambda value: _gib(value) if value is not None else "unobserved"
+        put("memory", "%s available of %s (cgroup limit %s, swap %s)" % (
+            memory(res["memory_available_bytes"]), memory(res["memory_total_bytes"]),
+            memory(res["memory_limit_bytes"]) if res["memory_limit_bytes"] is not None else limit_unknown,
+            memory(res["swap_total_bytes"])))
         if res["load"]:
             put("load", " ".join(res["load"]))
         if res["uptime_seconds"] is not None:
             put("uptime", _duration(res["uptime_seconds"]))
-        put("open_files_limit", res["open_files_limit"] or "unlimited")
+        put("open_files_limit", res["open_files_limit"] if res["open_files_limit"] is not None else limit_unknown)
     workspace = facts.get("workspace")
     if workspace:
         storage = workspace.get("storage")
