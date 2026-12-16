@@ -1,5 +1,6 @@
 """Exact greedy parity against an independent set oracle, including ties."""
-import random, sys, unittest
+import contextlib, io, json, random, sys, unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,6 +30,21 @@ class PopcountTests(unittest.TestCase):
             for count in (0, 1, 10, 40, 45):
                 expected = reference(candidates, pairs, count)
                 self.assertEqual(xprobe._greedy_factor_cases(candidates, pairs, count), expected)
+
+    def test_benchmark_uses_canonical_environment_once(self):
+        from scripts import benchmark_factor_popcount as benchmark
+        provider = xprobe._cli_args_module().load_vendored(
+            'xprobe_benchmark_yourself', Path(xprobe.__file__).resolve().parent / 'vendor/yourself.py')
+        expected = provider.collect()
+        out = io.StringIO()
+        with patch.object(provider, 'collect', return_value=expected) as observe, contextlib.redirect_stdout(out):
+            benchmark.main()
+        observe.assert_called_once_with()
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['environment'], expected)
+        self.assertNotIn('python', report)
+        self.assertNotIn('platform', report)
+        self.assertEqual(len(report['selected_ids']), 20)
 
     def test_real_corpus_and_ties_are_stable(self):
         report = xprobe.generate_factor_cases(count=10000)

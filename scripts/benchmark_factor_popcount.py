@@ -1,5 +1,5 @@
 """Compare exact greedy popcount implementations on the built-in factor corpus."""
-import hashlib, json, platform, statistics, sys, time
+import hashlib, json, statistics, sys, time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,7 +30,10 @@ def main():
                 )
             if repetition:
                 samples[name].append(elapsed)
-    print(json.dumps({'python': sys.version, 'platform': platform.platform(),
+    environment = xprobe._cli_args_module().load_vendored(
+        'xprobe_benchmark_yourself', Path(__file__).resolve().parents[1] / 'vendor/yourself.py'
+    ).collect()
+    print(json.dumps({'environment': environment,
         'candidate_count': len(candidates), 'pair_count': len(pairs), 'budget': 20,
         'input_sha256': hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest(),
         'selected_ids': reference, 'samples_ns': samples,

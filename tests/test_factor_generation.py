@@ -417,9 +417,17 @@ def test_current_consumer_receipt_records_observation_sources(tmp_path, monkeypa
     monkeypatch.setattr(experiment, 'METHODS', ('seeded',))
     monkeypatch.setattr(experiment, 'SEEDS', (0,))
     monkeypatch.setattr(sys, 'argv', ['experiment', '--jobs', '1', '--output', str(output)])
+    from unittest.mock import Mock
+    provider = load_vendored('xprobe_benchmark_yourself', 'vendor/yourself.py')
+    expected_environment = provider.collect()
+    observe = Mock(return_value=expected_environment)
+    monkeypatch.setattr(provider, 'collect', observe)
     experiment.main()
     receipt = json.loads(output.read_text())
-    assert receipt['schema'] == 'xprobe.consumer-selection.v1'
+    assert receipt['schema'] == 'xprobe.consumer-selection.v2'
+    assert receipt['coordinator_environment'] == expected_environment
+    assert 'python' not in receipt and 'platform' not in receipt
+    observe.assert_called_once_with()
     assert len(receipt['rows']) == 10
     assert all(row['method'] == 'seeded' and row['seed'] == 0 for row in receipt['rows'])
     lock = json.loads((ROOT / 'vendor.lock.json').read_text())
@@ -542,3 +550,24 @@ def test_factor_benchmark_real_stdlib_worker_rss():
         assert row['process_peak_rss_bytes'] is None
         assert row['process_peak_rss_reason'] == 'unsupported_platform'
     assert row['consumer']['mismatches'] == []
+
+
+
+def test_factor_report_observes_coordinator_once(tmp_path, monkeypatch):
+    from scripts import benchmark_factor_selection as benchmark
+    from unittest.mock import Mock
+    provider = load_vendored('xprobe_benchmark_yourself', 'vendor/yourself.py')
+    expected_environment = provider.collect()
+    observe = Mock(return_value=expected_environment)
+    monkeypatch.setattr(provider, 'collect', observe)
+    monkeypatch.setattr(benchmark, 'BUDGETS', (1,))
+    monkeypatch.setattr(benchmark, 'SEEDS', (0,))
+    output = tmp_path / 'factor.json'
+    benchmark.main(['--output', str(output), '--repeats', '1', '--batch', '1'])
+    report = json.loads(output.read_text())
+    observe.assert_called_once_with()
+    assert report['schema'] == 'xprobe.factor-selection-benchmark.v2'
+    assert report['coordinator_environment'] == expected_environment
+    assert 'python' not in report and 'platform' not in report
+    assert {row['method'] for row in report['rows']} == {'seeded', 'greedy'}
+    assert all('process_peak_rss_bytes' in row for row in report['rows'])

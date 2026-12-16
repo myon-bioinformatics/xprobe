@@ -17,7 +17,11 @@ uv run pytest -q tests/test_factor_generation.py
 
 The adjacent `factor-selection.json` records all 90 method/budget/seed runs,
 selected IDs, exclusions, pair counts/rates, raw timing samples, CPU samples,
-Python/platform and producer revision. Five seeds: 0, 1, 7, 42, 99; nine budgets:
+Python/platform and producer revision. New runs use the v2 receipt with one
+canonical `yourself.collect()` snapshot named `coordinator_environment`;
+worker RSS remains separately observed in each worker. The snapshot describes
+only the coordinator, not a separately verified worker environment. The
+historical v1 receipt remains unchanged. Five seeds: 0, 1, 7, 42, 99; nine budgets:
 0, 1, 6, 10, 12, 18, 24, 30, 36. Each cell uses a fresh Python `-S` worker,
 one warm-up and five samples of 25 complete report generations. Method order
 alternates. Wall/CPU measurements exclude imports, coverage, consumer checks,

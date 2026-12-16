@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import itertools
 import json
-import platform
 import random
 import statistics
 import subprocess
@@ -167,7 +166,11 @@ def main():
                ROOT/'tests/fixtures/rulebook-old.py', ROOT/'tests/fixtures/rulebook-fixed.py',
                ROOT/'vendor/yourself.py', ROOT/'vendor/cli_args.py', ROOT/'vendor.lock.json')
     hashes = {str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sources}
-    data = dict(schema='xprobe.consumer-selection.v1', concurrent_workers=a.jobs, python=sys.version, platform=platform.platform(), source_sha256=hashes,
+    environment = xprobe._cli_args_module().load_vendored(
+        'xprobe_benchmark_yourself', ROOT / 'vendor/yourself.py'
+    ).collect()
+    data = dict(schema='xprobe.consumer-selection.v2', concurrent_workers=a.jobs,
+        coordinator_environment=environment, source_sha256=hashes,
         rows=rows, replay={str(n):replay(population(n)[0]) for n in (128,512)})
     a.output.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
 
