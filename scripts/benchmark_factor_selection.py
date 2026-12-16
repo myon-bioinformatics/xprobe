@@ -4,7 +4,7 @@
 Each method/budget/seed runs in a fresh process. Timings exclude imports, JSON,
 coverage/oracles and tracemalloc. Memory is measured separately in that worker.
 """
-import argparse, json, platform, statistics, subprocess, sys, time, tracemalloc
+import argparse, json, statistics, subprocess, sys, time, tracemalloc
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -131,9 +131,12 @@ def main(argv=None):
                               capture_output=True, text=True, check=True).stdout.strip()
     dirty = bool(subprocess.run(['git', 'status', '--porcelain'], cwd=root,
                                 capture_output=True, text=True, check=True).stdout)
-    report = {'schema': 'xprobe.factor-selection-benchmark.v1',
+    environment = xprobe._cli_args_module().load_vendored(
+        'xprobe_benchmark_yourself', root / 'vendor/yourself.py'
+    ).collect()
+    report = {'schema': 'xprobe.factor-selection-benchmark.v2',
               'producer_revision': revision, 'worktree_dirty': dirty,
-              'python': sys.version, 'platform': platform.platform(),
+              'coordinator_environment': environment,
               'repeats': args.repeats, 'batch': args.batch,
               'memory_notes': 'tracemalloc: separate generation; RSS: whole worker high-water including imports and traced generation; not incremental selection RSS',
               'rows': rows}

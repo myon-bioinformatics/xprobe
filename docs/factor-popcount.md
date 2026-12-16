@@ -22,7 +22,9 @@ built-in corpus, empty candidates, and equal-gain ties.
 42 pairs, selection budget 20. One warmup and 21 timed samples per implementation,
 with alternating execution order. The benchmark switches only the popcount helper
 and verifies identical selected IDs in every run. Raw samples, input SHA-256 and
-selected IDs are in `factor-popcount-measurement.json`.
+selected IDs are in `factor-popcount-measurement.json`. New runs report one
+`environment` snapshot from vendored `yourself.collect()` instead of independent
+Python/platform strings. The original measurement is unchanged.
 
 Median full greedy selection: binary string 246,542 ns → integer 164,708 ns
 (about 33.2% lower in this local measurement). This includes mask construction and
