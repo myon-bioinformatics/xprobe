@@ -93,21 +93,33 @@ def test_batch_reuses_only_successful_identical_baseline(tmp_path, cli):
     assert (tmp_path / "data.txt").read_text(encoding="utf-8") == "42"
 
 
-def test_batch_rechecks_source_and_declared_order_between_trials(tmp_path):
+@pytest.mark.parametrize("change", [
+    "bytes",
+    pytest.param("mode", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits required")),
+])
+def test_batch_rechecks_source_and_declared_order_between_trials(tmp_path, change):
     one = tmp_path / "one"
     two = tmp_path / "two"
     one.write_bytes(b"a")
     two.write_bytes(b"b")
+    if change == "mode":
+        one.chmod(0o600)
     layout = {"one": "one", "two": "two"}
     reversed_layout = dict(reversed(tuple(layout.items())))
     calls = []
+    modes = []
 
     def observe(workspace, placements):
         calls.append(workspace)
+        if change == "mode":
+            modes.append(placements["one"].stat().st_mode & 0o777)
         data = b"".join(p.read_bytes() for p in placements.values())
         if len(calls) == 2:
-            # Deliberately change the real input between trials.
-            one.write_bytes(b"c")
+            # Deliberate fixture change between trials, not a mutation by xprobe.
+            if change == "bytes":
+                one.write_bytes(b"c")
+            else:
+                one.chmod(0o644)
         return data
 
     reports = relocation_probe_batch(
@@ -118,6 +130,14 @@ def test_batch_rechecks_source_and_declared_order_between_trials(tmp_path):
     assert reports[1]["baseline_snapshot_sha256"] == reports[2]["baseline_snapshot_sha256"]
     assert reports[1]["baseline_sha256"] != reports[2]["baseline_sha256"]
     assert len(calls) == 7 and all(not p.exists() for p in calls)
+    assert two.read_bytes() == b"b"
+    if change == "mode":
+        assert reports[0]["baseline_sha256"] == reports[1]["baseline_sha256"]
+        assert modes == [0o600] * 2 + [0o644] * 5
+        assert one.read_bytes() == b"a" and one.stat().st_mode & 0o777 == 0o644
+    else:
+        assert reports[0]["baseline_sha256"] != reports[1]["baseline_sha256"]
+        assert one.read_bytes() == b"c"
 
 
 def test_batch_does_not_reuse_failed_baseline_or_skip_invalid_candidate(tmp_path):
