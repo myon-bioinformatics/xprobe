@@ -93,6 +93,54 @@ def test_batch_reuses_only_successful_identical_baseline(tmp_path, cli):
     assert (tmp_path / "data.txt").read_text(encoding="utf-8") == "42"
 
 
+def test_batch_declares_candidate_execution_conditions_without_phase_inference(tmp_path, cli):
+    import sys
+
+    entry = tmp_path / "entry.py"
+    entry.write_text("import os; print(os.environ['PROBE_VALUE'])\n", encoding="utf-8")
+    files = {"entry.py": "entry.py"}
+    calls = []
+
+    def observer(value):
+        def observe(workspace, placements):
+            calls.append((value, workspace))
+            assert all(not earlier.exists() for _, earlier in calls[:-1])
+            return cli.run_command_bytes(
+                cli.Command((sys.executable, "-I", "-S", "-B", str(placements["entry.py"]))),
+                cwd=workspace, env=_isolated_environment(cli, workspace, PROBE_VALUE=value),
+                stdin=b"", timeout=10, max_output_bytes=4096,
+            ).stdout
+        return observe
+
+    def failed(workspace, placements):
+        calls.append(("failure", workspace))
+        raise RuntimeError("expected candidate failure")
+
+    trials = [
+        {"files": files, "observe_candidate": observer("same")},
+        {"files": files, "observe_candidate": observer("changed")},
+        {"files": files, "observe_candidate": failed},
+        {"files": files},
+    ]
+    reports = relocation_probe_batch(tmp_path, trials, observe=observer("same"))
+    assert [value for value, _ in calls] == ["same", "same", "changed", "failure", "same"]
+    assert all(not workspace.exists() for _, workspace in calls)
+    assert [report["baseline_reused"] for report in reports] == [False, True, True, True]
+    assert [report["status"] for report in reports] == ["pass", "output_changed", "relocated_failed", "pass"]
+    assert all(report["candidate_attempted"] for report in reports)
+    assert reports[2]["error_type"] == "RuntimeError"
+    assert all(report["baseline_snapshot_sha256"] == report["candidate_snapshot_sha256"]
+               for report in reports)
+    assert len({report["baseline_sha256"] for report in reports}) == 1
+    assert entry.read_text(encoding="utf-8") == "import os; print(os.environ['PROBE_VALUE'])\n"
+
+    calls.clear()
+    with pytest.raises(TypeError, match="observe_candidate must be callable"):
+        relocation_probe_batch(tmp_path, [trials[0], {"files": files, "observe_candidate": None}],
+                               observe=observer("same"))
+    assert calls == []
+
+
 @pytest.mark.parametrize("change", [
     "bytes",
     pytest.param("mode", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits required")),

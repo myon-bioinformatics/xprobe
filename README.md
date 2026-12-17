@@ -845,6 +845,19 @@ A source-checkout acceptance test is still needed to detect missing manifest
 files. Source paths must be relative regular files without symlinks; bytes are
 bounded by max_bytes. No old-directory alias is generated.
 
+#### Reusing an identical baseline within a batch
+
+`relocation_probe_batch(root, trials, observe=...)` reuses a successful
+baseline only within the call, for identical prepared inputs and declaration
+order. Every candidate is staged and observed independently, and each receipt
+reports `baseline_reused`. A trial may include an explicit
+`observe_candidate` callable when the candidate needs a different declared
+cwd or environment; the shared baseline observer must remain deterministic
+and both observers must return comparable bytes. With no candidate callable,
+the shared observer is used for both stages. Never infer the stage from call
+counts or temporary-directory names. Use separate probes if the baseline
+itself is being checked for drift.
+
 #### Naming mutations within a relocation probe
 
 Supply `python_renames` to the same relocation API; no second staging engine
