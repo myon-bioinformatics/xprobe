@@ -266,6 +266,14 @@ def command_inventory(names=None, *, versions=False, timeout=2, environ=None):
                         # version on stdout; diagnostic numbers are not evidence.
                         version = (re.fullmatch(rb'v(\d+(?:\.\d+){1,3})', observed.stdout.strip())
                                    if len(observed.stdout) <= 8192 else None)
+                    elif name == 'git':
+                        # Git's first stdout line is the version record; ignore
+                        # diagnostics and normalize known Windows/Apple suffixes.
+                        version = (re.fullmatch(
+                            rb'git version ([0-9]{1,10}(?:\.[0-9]{1,10}){1,3})'
+                            rb'(?:\.windows\.[0-9]{1,10}| \(Apple Git-[0-9]{1,10}(?:\.[0-9]{1,10})*\))?',
+                            observed.stdout.split(b'\n', 1)[0].strip())
+                            if len(observed.stdout) <= 8192 else None)
                     else:
                         output = (observed.stdout + b'\n' + observed.stderr)[:8192]
                         version = re.search(rb'(?<![\w.])v?(\d+(?:\.\d+){1,3})(?![\w.])', output)
