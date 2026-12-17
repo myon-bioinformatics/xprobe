@@ -1,6 +1,6 @@
 """Fleet contracts through the parent's shared checks (vendor/fleet_check.py): locks, pins, Node entry,
 the Python runtime floor and the benchmark guard."""
-import json, os, sys, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from textwrap import dedent
 
@@ -91,14 +91,32 @@ def test_vendored_launcher_keeps_its_contract():
 
 
 # The runtime floor is 3.12. Full test suites and the stdlib job use 3.15.
+def _daily_routine_json(expression, *, matrix=False):
+    # Check the exact schedule selector, not just the embedded JSON literals.
+    condition = r"github\.event_name == 'schedule' && github\.event\.schedule == '49 21 \* \* \*'"
+    choices = condition + r" && '([^']+)' \|\| '([^']+)'"
+    if matrix:
+        choices = r"fromJSON\(" + choices + r"\)"
+    match = re.fullmatch(r"\$\{\{ " + choices + r" \}\}", expression)
+    assert match is not None
+    return tuple(map(json.loads, match.groups()))
+
+
 def test_stdlib_runtime_and_os_test_matrix_use_python_315():
     assert fleet.python_floor(ROOT, job='test', workflow='ci.yml') == ('3.12', ['3.15'])
     assert ('python -S -m unittest discover -s tests -p test_xprobe.py -v'
             in fleet.workflow_job(ROOT, 'test', 'ci.yml'))
-    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    assert workflow["jobs"]["test"]["strategy"]["matrix"] == {
-        "os": ["ubuntu-latest", "windows-latest", "macos-latest"], "python": ["3.15"],
-    }
+    workflow = yaml.load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    assert workflow["on"]["schedule"] == [{"cron": "49 21 * * *"}, {"cron": "49 0-20,22-23 * * *"}]
+    jobs = workflow["jobs"]
+    for name, axis, values in (("test", "python", ["3.15"]), ("node", "node", ["26", "latest"])):
+        matrix = jobs[name]["strategy"]["matrix"]
+        assert matrix[axis] == values
+        assert _daily_routine_json(matrix["os"], matrix=True) == (
+            ["ubuntu-latest", "windows-latest", "macos-latest"],
+            ["ubuntu-latest", "windows-latest"],
+        )
+        assert jobs[name]["if"] == "github.event.schedule != '49 0-20,22-23 * * *'"
 
 
 @pytest.mark.parametrize(("os_name", "run_all", "suites", "files", "coverage_gate"), [
@@ -247,10 +265,7 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     assert inputs["commit-sha"] == "${{ github.sha }}"
     assert inputs["artifact-pattern"] == "test-report-*"
     matrix = jobs["test"]["strategy"]["matrix"]
-    expected = [
-        f"test-report-{os_name}-py{version}/junit.xml"
-        for os_name in matrix["os"] for version in matrix["python"]
-    ]
+    scheduled_os, routine_os = _daily_routine_json(matrix["os"], matrix=True)
     parity = jobs["python-result-parity"]
     # The collector always expects this report, including the daily scheduled CI; the hourly
     # AGENTS.md check skips both the report and the collector (unless something failed).
@@ -268,8 +283,14 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     report_path = upload["with"]["path"]
     assert "--junitxml " + report_path in relocation["run"]
     assert upload["with"]["name"].startswith(inputs["artifact-pattern"].removesuffix("*"))
-    expected.append(upload["with"]["name"] + "/" + Path(report_path).name)
-    assert json.loads(inputs["expected-reports"]) == expected
+    inventories = _daily_routine_json(inputs["expected-reports"])
+    for platforms, inventory in zip((scheduled_os, routine_os), inventories, strict=True):
+        expected = [
+            f"test-report-{os_name}-py{version}/junit.xml"
+            for os_name in platforms for version in matrix["python"]
+        ]
+        expected.append(upload["with"]["name"] + "/" + Path(report_path).name)
+        assert inventory == expected
 
     uploads = {step["name"]: step["with"] for step in jobs["test"]["steps"]
                if step.get("uses", "").startswith("actions/upload-artifact@")}
