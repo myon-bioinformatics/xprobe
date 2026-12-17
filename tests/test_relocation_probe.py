@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from xprobe import python_ast_mutation_catalog, relocation_probe
+from xprobe import python_ast_mutation_catalog, relocation_probe, relocation_probe_batch
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +49,118 @@ def test_relocation_reuses_snapshot_and_removes_old_layout(tmp_path):
     assert result["baseline_sha256"] == result["relocated_sha256"]
     assert original.read_bytes() == b"payload"
     assert all(not root.exists() for root in roots)
+
+
+def test_batch_reuses_only_successful_identical_baseline(tmp_path, cli):
+    import sys
+
+    (tmp_path / "entry.py").write_text(
+        "from pathlib import Path\nprint(Path(__file__).with_name('data.txt').read_text())\n",
+        encoding="utf-8")
+    (tmp_path / "data.txt").write_text("42", encoding="utf-8")
+    (tmp_path / "unused.txt").write_text("unused", encoding="utf-8")
+    files = {name: name for name in ("entry.py", "data.txt", "unused.txt")}
+    trials = [
+        {"files": files, "delete_files": ["unused.txt"]},
+        {"files": {**files, "unused.txt": "other.txt"}},
+        {"files": files, "delete_files": ["data.txt"]},
+        {"files": {**files, "entry.py": "renamed.py"}},
+    ]
+    observed = []
+
+    def observe(workspace, placements):
+        observed.append(workspace)
+        assert all(not earlier.exists() for earlier in observed[:-1])
+        return cli.run_command_bytes(
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["entry.py"]))),
+            cwd=workspace, env=_isolated_environment(cli, workspace),
+            stdin=b"", timeout=10, max_output_bytes=4096,
+        ).stdout
+
+    independent = [relocation_probe(tmp_path, observe=observe, **trial) for trial in trials]
+    assert len(observed) == 8
+    observed.clear()
+    first = relocation_probe_batch(tmp_path, trials, observe=observe)
+    assert len(observed) == 5
+    assert all(not root.exists() for root in observed)
+    assert [report.pop("baseline_reused") for report in first] == [False, True, True, True]
+    assert first == independent
+    assert [report["status"] for report in first] == ["pass", "pass", "deletion_failed", "pass"]
+    # A new call has no authority to reuse an earlier observation.
+    observed.clear()
+    second = relocation_probe_batch(tmp_path, trials, observe=observe)
+    assert second[0]["baseline_reused"] is False and len(observed) == 5
+    assert (tmp_path / "data.txt").read_text(encoding="utf-8") == "42"
+
+
+def test_batch_rechecks_source_and_declared_order_between_trials(tmp_path):
+    one = tmp_path / "one"
+    two = tmp_path / "two"
+    one.write_bytes(b"a")
+    two.write_bytes(b"b")
+    layout = {"one": "one", "two": "two"}
+    reversed_layout = dict(reversed(tuple(layout.items())))
+    calls = []
+
+    def observe(workspace, placements):
+        calls.append(workspace)
+        data = b"".join(p.read_bytes() for p in placements.values())
+        if len(calls) == 2:
+            # Deliberately change the real input between trials.
+            one.write_bytes(b"c")
+        return data
+
+    reports = relocation_probe_batch(
+        tmp_path, [{"files": f} for f in (layout, layout, reversed_layout, reversed_layout)],
+        observe=observe)
+    assert [r["baseline_reused"] for r in reports] == [False, False, False, True]
+    assert reports[0]["baseline_snapshot_sha256"] != reports[1]["baseline_snapshot_sha256"]
+    assert reports[1]["baseline_snapshot_sha256"] == reports[2]["baseline_snapshot_sha256"]
+    assert reports[1]["baseline_sha256"] != reports[2]["baseline_sha256"]
+    assert len(calls) == 7 and all(not p.exists() for p in calls)
+
+
+def test_batch_does_not_reuse_failed_baseline_or_skip_invalid_candidate(tmp_path):
+    source(tmp_path)
+    calls = []
+    trial = {"files": {"scripts/tool.py": "tool.py"}}
+
+    def observe(workspace, placements):
+        calls.append(workspace)
+        if len(calls) == 1:
+            raise RuntimeError("transient baseline failure")
+        return b"same"
+
+    reports = relocation_probe_batch(tmp_path, [trial] * 3, observe=observe)
+    assert [r["status"] for r in reports] == ["baseline_failed", "pass", "pass"]
+    assert [r["baseline_reused"] for r in reports] == [False, False, True]
+    assert [r["candidate_attempted"] for r in reports] == [False, True, True]
+    assert len(calls) == 4
+    calls.clear()
+    with pytest.raises(ValueError, match="nonportable file placement"):
+        relocation_probe_batch(tmp_path, [trial, {"files": {"scripts/tool.py": "NUL"}}],
+                               observe=lambda *args: calls.append(args) or b"same")
+    assert len(calls) == 2
+    assert all(not args[0].exists() for args in calls)
+
+
+
+def test_batch_reuse_retains_staging_error_gate(tmp_path, monkeypatch):
+    source(tmp_path)
+    calls = []
+    original_open = Path.open
+
+    def open_file(path, *args, **kwargs):
+        if path.name == "blocked.py" and args and args[0] == "xb":
+            raise OSError("candidate staging failure")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    trials = [{"files": {"scripts/tool.py": name}} for name in ("moved.py", "blocked.py")]
+    with pytest.raises(OSError, match="candidate staging failure"):
+        relocation_probe_batch(tmp_path, trials, observe=lambda root, _: calls.append(root) or b"ok")
+    assert len(calls) == 2 and all(not root.exists() for root in calls)
+
 
 
 def test_snapshot_identity_is_independent_of_output_and_declaration_order(tmp_path, cli):
