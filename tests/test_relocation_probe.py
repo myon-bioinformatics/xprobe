@@ -657,6 +657,9 @@ def test_combined_mutated_byte_limit(tmp_path):
      ["legacy.py"], "deletion_failed", b"42", None),
     (b"from importlib.util import find_spec\nprint(find_spec('legacy') is not None)\n",
      ["legacy.py"], "output_changed", b"True", b"False"),
+    (b"from importlib.util import find_spec\n"
+     b"print('42' + (' ' if find_spec('legacy') is not None else ''))\n",
+     ["legacy.py"], "output_changed", b"42 ", b"42"),
     # Each alternative is removable on its own, but removing both loses the
     # consumer's only available implementation.
     *[(b"try:\n    from legacy import calculate\n"
@@ -667,11 +670,13 @@ def test_combined_mutated_byte_limit(tmp_path):
           (["backup.py"], "pass", b"42"),
           (["backup.py", "legacy.py"], "deletion_failed", None),
       )],
-], ids=["unused", "required", "dynamic-discovery",
+], ids=["unused", "required", "dynamic-discovery", "trailing-space",
         "fallback-legacy", "fallback-backup", "fallback-both"])
 def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consumer,
                                                            removed, status, baseline, candidate):
     import sys
+    from hashlib import sha256
+    from subprocess import CalledProcessError
 
     originals = {
         "canonical.py": b"def calculate():\n    return 42\n",
@@ -681,7 +686,7 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
     }
     for name, data in originals.items():
         (tmp_path / name).write_bytes(data)
-    roots, outputs = [], []
+    roots, outputs, failures = [], [], []
 
     def observe(workspace, placements):
         roots.append(workspace)
@@ -689,13 +694,18 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
         assert set(placements) == expected
         for name in originals:
             assert (workspace / name).is_file() == (name in expected)
-        output = cli.run_command_bytes(
-            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["consumer.py"]))),
-            cwd=workspace, env=_isolated_environment(cli, workspace),
-            stdin=b"", timeout=10, max_output_bytes=4096,
-        ).stdout
-        outputs.append(output.strip())
-        return output
+        try:
+            completed = cli.run_command_bytes(
+                cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["consumer.py"]))),
+                cwd=workspace, env=_isolated_environment(cli, workspace),
+                stdin=b"", timeout=10, max_output_bytes=4096,
+            )
+        except CalledProcessError as exc:
+            failures.append((exc.returncode, exc.stdout, exc.stderr))
+            raise
+        assert completed.returncode == 0 and completed.stderr == b""
+        outputs.append(completed.stdout)
+        return completed.stdout
 
     result = relocation_probe(tmp_path, {name: name for name in originals},
                               observe=observe, delete_files=removed)
@@ -705,7 +715,23 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
     assert result["error_type"] == ("CalledProcessError" if candidate is None else None)
     assert (result["candidate_sha256"] is None) == (candidate is None)
     assert (result["baseline_sha256"] == result["candidate_sha256"]) == (status == "pass")
-    assert outputs == ([baseline] if candidate is None else [baseline, candidate])
+    assert outputs[0] in (baseline + b"\n", baseline + b"\r\n")
+    newline = outputs[0][len(baseline):]
+    assert outputs == ([baseline + newline] if candidate is None else
+                       [baseline + newline, candidate + newline])
+    assert result["baseline_sha256"] == sha256(outputs[0]).hexdigest()
+    assert result["candidate_sha256"] == (None if candidate is None else
+                                          sha256(outputs[1]).hexdigest())
+    if candidate is None:
+        assert len(failures) == 1
+        code, stdout, stderr = failures[0]
+        assert code == 1 and stdout == b""
+        assert b"ModuleNotFoundError" in stderr
+        missing = b"backup" if "backup.py" in removed else b"legacy"
+        assert b"No module named '" + missing + b"'" in stderr
+    else:
+        assert not failures
+    assert result["baseline_snapshot_sha256"] != result["candidate_snapshot_sha256"]
     assert result["deleted_files"] == sorted(removed)
     assert result["deleted_definitions"] == {}
     assert result["mutation_plan"]["files_removed"] == len(removed)
