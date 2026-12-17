@@ -446,6 +446,46 @@ def test_output_change_and_bad_observation_contract(tmp_path):
         relocation_probe(tmp_path, layout, observe=None)
 
 
+@pytest.mark.parametrize("bad_value", ["text", None, bytearray(b"payload")], ids=["text", "null", "bytearray"])
+@pytest.mark.parametrize("stage, expected_calls", [
+    ("baseline", ["bad"]),
+    ("candidate", ["good", "bad"]),
+    ("reused-baseline", ["good", "good", "bad"]),
+])
+@pytest.mark.parametrize("remove", [False, True], ids=["relocation", "deletion"])
+def test_batch_invalid_observation_is_contract_error(tmp_path, bad_value, stage, expected_calls, remove):
+    original = source(tmp_path)
+    asset = tmp_path / "asset.txt"
+    asset.write_bytes(b"unused")
+    layout = {"scripts/tool.py": "scripts/tool.py", "asset.txt": "asset.txt"}
+    trial = {"files": layout, **({"delete_files": ["asset.txt"]} if remove else {})}
+    calls = []
+
+    def good(workspace, placements):
+        calls.append(("good", workspace))
+        return placements["scripts/tool.py"].read_bytes()
+
+    def bad(workspace, placements):
+        calls.append(("bad", workspace))
+        return bad_value
+
+    invalid = {**trial, "observe_candidate": bad}
+    trials = [trial, invalid] if stage == "reused-baseline" else [invalid]
+    with pytest.raises(TypeError, match="observe must return bytes"):
+        relocation_probe_batch(tmp_path, trials, observe=bad if stage == "baseline" else good)
+    assert [label for label, _ in calls] == expected_calls
+    assert all(not workspace.exists() for _, workspace in calls)
+    assert original.read_bytes() == b"payload"
+    assert asset.read_bytes() == b"unused"
+
+    # A failed invocation must not supply a baseline to a later batch.
+    calls.clear()
+    reports = relocation_probe_batch(tmp_path, [trial, trial], observe=good)
+    assert [r["status"] for r in reports] == ["pass", "pass"]
+    assert [r["baseline_reused"] for r in reports] == [False, True]
+    assert len(calls) == 3 and all(not workspace.exists() for _, workspace in calls)
+
+
 @pytest.mark.parametrize("files", [
     {}, {"scripts/tool.py": "../tool.py"}, {"scripts/tool.py": "/tool.py"},
     {"scripts/tool.py": "C:tool.py"}, {"scripts/tool.py": "a\\b"},
