@@ -98,3 +98,28 @@ def test_entry_receipt_is_opt_in_and_separate_from_branch_receipt(tmp_path):
     )
     assert invalid.returncode == 2
     assert read_trace(dest)[str(path.resolve())] == (lines, arcs)
+
+
+def test_successful_command_without_target_entry_and_raised_command(tmp_path):
+    target = tmp_path / "target.py"
+    target.write_text("def required():\n    return 1\n", encoding="utf-8")
+    script = tmp_path / "driver.py"
+    dest, entries = tmp_path / "trace.json", tmp_path / "entries.json"
+    for command, status, count, outcome in (
+        ("exec(compile(source, path, 'exec'), ns)", 0, 0, "returned"),
+        ("exec(compile(source, path, 'exec'), ns); ns['required'](); raise ValueError('bad')",
+         1, 1, "raised"),
+    ):
+        script.write_text(
+            f"path = {str(target)!r}\nsource = open(path).read()\nns = {{}}\n{command}\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            trace_command(str(script), dest, [str(target)], entry_counts=entries),
+            capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == status
+        receipt = json.loads(entries.read_text(encoding="utf-8"))
+        assert receipt["outcome"] == outcome
+        assert receipt["entries"][str(target.resolve())]["function"].get("1:required", 0) == count
+        assert read_trace(dest)[str(target.resolve())][0]  # Import/definition alone hits a line.
