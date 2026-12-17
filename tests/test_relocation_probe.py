@@ -145,6 +145,44 @@ def test_batch_does_not_reuse_failed_baseline_or_skip_invalid_candidate(tmp_path
 
 
 
+@pytest.mark.parametrize("bad_trials", [[], (), None, {}, [{}], [None],
+    [{"files": {"scripts/tool.py": "tool.py"}, "baseline_cache": {}}],
+    [{"files": {"scripts/tool.py": "tool.py"}}, {"unknown": True}],
+])
+def test_batch_rejects_invalid_declarations_before_observation(tmp_path, bad_trials):
+    original = source(tmp_path)
+    calls = []
+    with pytest.raises(ValueError, match="trials must"):
+        relocation_probe_batch(tmp_path, bad_trials, observe=lambda *args: calls.append(args) or b"same")
+    assert calls == []
+    assert original.read_bytes() == b"payload"
+
+
+def test_batch_same_output_does_not_authorize_different_source_sets(tmp_path):
+    original = source(tmp_path)
+    asset = tmp_path / "unused.txt"
+    asset.write_bytes(b"unused")
+    one = {"scripts/tool.py": "scripts/tool.py"}
+    two = {**one, "unused.txt": "unused.txt"}
+    trials = [{"files": files} for files in (one, two, two, one)]
+    calls = []
+
+    def observe(workspace, placements):
+        calls.append(workspace)
+        return placements["scripts/tool.py"].read_bytes()
+
+    independent = [relocation_probe(tmp_path, observe=observe, **trial) for trial in trials]
+    assert len(calls) == 8 and all(not root.exists() for root in calls)
+    calls.clear()
+    reports = relocation_probe_batch(tmp_path, trials, observe=observe)
+    assert len(calls) == 6 and all(not root.exists() for root in calls)
+    assert [report.pop("baseline_reused") for report in reports] == [False, False, True, True]
+    assert reports == independent
+    assert len({report["baseline_sha256"] for report in reports}) == 1
+    assert len({report["baseline_snapshot_sha256"] for report in reports}) == 2
+    assert original.read_bytes() == b"payload" and asset.read_bytes() == b"unused"
+
+
 def test_batch_reuse_retains_staging_error_gate(tmp_path, monkeypatch):
     source(tmp_path)
     calls = []
