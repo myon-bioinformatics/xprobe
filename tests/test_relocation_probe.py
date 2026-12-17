@@ -93,17 +93,23 @@ def test_batch_reuses_only_successful_identical_baseline(tmp_path, cli):
     assert (tmp_path / "data.txt").read_text(encoding="utf-8") == "42"
 
 
-def test_batch_declares_candidate_execution_conditions_without_phase_inference(tmp_path, cli):
+@pytest.mark.parametrize("delete_asset", [False, True], ids=["relocation", "deletion"])
+def test_batch_declares_candidate_execution_conditions_without_phase_inference(tmp_path, cli, delete_asset):
     import sys
 
     entry = tmp_path / "entry.py"
     entry.write_text("import os; print(os.environ['PROBE_VALUE'])\n", encoding="utf-8")
-    files = {"entry.py": "entry.py"}
+    asset = tmp_path / "asset.txt"
+    asset.write_bytes(b"unused")
+    files = {"entry.py": "entry.py", "asset.txt": "asset.txt"}
+    options = {"delete_files": ["asset.txt"]} if delete_asset else {}
     calls = []
 
-    def observer(value):
+    def observer(value, *, candidate=False):
         def observe(workspace, placements):
             calls.append((value, workspace))
+            assert ("asset.txt" in placements) is not (candidate and delete_asset)
+            assert (workspace / "asset.txt").exists() is not (candidate and delete_asset)
             assert all(not earlier.exists() for _, earlier in calls[:-1])
             return cli.run_command_bytes(
                 cli.Command((sys.executable, "-I", "-S", "-B", str(placements["entry.py"]))),
@@ -114,25 +120,38 @@ def test_batch_declares_candidate_execution_conditions_without_phase_inference(t
 
     def failed(workspace, placements):
         calls.append(("failure", workspace))
+        assert ("asset.txt" in placements) is not delete_asset
+        assert (workspace / "asset.txt").exists() is not delete_asset
         raise RuntimeError("expected candidate failure")
 
     trials = [
-        {"files": files, "observe_candidate": observer("same")},
-        {"files": files, "observe_candidate": observer("changed")},
-        {"files": files, "observe_candidate": failed},
+        {"files": files, **options, "observe_candidate": observer("same", candidate=True)},
+        {"files": files, **options, "observe_candidate": observer("changed", candidate=True)},
+        {"files": files, **options, "observe_candidate": failed},
         {"files": files},
     ]
     reports = relocation_probe_batch(tmp_path, trials, observe=observer("same"))
     assert [value for value, _ in calls] == ["same", "same", "changed", "failure", "same"]
     assert all(not workspace.exists() for _, workspace in calls)
     assert [report["baseline_reused"] for report in reports] == [False, True, True, True]
-    assert [report["status"] for report in reports] == ["pass", "output_changed", "relocated_failed", "pass"]
+    failure = "deletion_failed" if delete_asset else "relocated_failed"
+    assert [report["status"] for report in reports] == ["pass", "output_changed", failure, "pass"]
     assert all(report["candidate_attempted"] for report in reports)
     assert reports[2]["error_type"] == "RuntimeError"
-    assert all(report["baseline_snapshot_sha256"] == report["candidate_snapshot_sha256"]
-               for report in reports)
+    for trial, report in zip(trials, reports, strict=True):
+        removed = bool(trial.get("delete_files"))
+        assert report["mutation_plan"]["files_removed"] == int(removed)
+        assert (report["baseline_snapshot_sha256"] != report["candidate_snapshot_sha256"]) is removed
+        assert report["schema"] == ("xprobe-deletion/1" if removed else "xprobe-relocation/1")
+        key = "candidate_sha256" if removed else "relocated_sha256"
+        assert (report[key] is None) is (report["status"] == failure)
+        if removed:
+            assert report["deleted_files"] == ["asset.txt"]
+            assert "relocated_sha256" not in report
     assert len({report["baseline_sha256"] for report in reports}) == 1
     assert entry.read_text(encoding="utf-8") == "import os; print(os.environ['PROBE_VALUE'])\n"
+
+    assert asset.read_bytes() == b"unused"
 
     calls.clear()
     with pytest.raises(TypeError, match="observe_candidate must be callable"):
