@@ -650,44 +650,54 @@ def test_combined_mutated_byte_limit(tmp_path):
                          python_renames={"a.py": {"a": "long"}})
 
 
-def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli):
+@pytest.mark.parametrize("consumer, status, baseline, candidate", [
+    (b"from canonical import calculate\nprint(calculate())\n",
+     "pass", b"42", b"42"),
+    (b"from legacy import calculate\nprint(calculate())\n",
+     "deletion_failed", b"42", None),
+    (b"from importlib.util import find_spec\nprint(find_spec('legacy') is not None)\n",
+     "output_changed", b"True", b"False"),
+], ids=["unused", "required", "dynamic-discovery"])
+def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consumer,
+                                                           status, baseline, candidate):
     import sys
-    files = dict.fromkeys(("canonical.py", "legacy.py", "consumer.py"))
-    files = {name: name for name in files}
+
     originals = {
         "canonical.py": b"def calculate():\n    return 42\n",
         "legacy.py": b"from canonical import calculate\n",
-        "consumer.py": b"from legacy import calculate\nprint(calculate())\n",
+        "consumer.py": consumer,
     }
     for name, data in originals.items():
         (tmp_path / name).write_bytes(data)
-    roots = []
+    roots, outputs = [], []
 
     def observe(workspace, placements):
         roots.append(workspace)
-        if len(roots) % 2 == 0:
-            assert "legacy.py" not in placements
-            assert not (workspace / "legacy.py").exists()
-        return cli.run_command_bytes(
+        present = len(roots) == 1
+        assert ("legacy.py" in placements) == present
+        assert (workspace / "legacy.py").is_file() == present
+        output = cli.run_command_bytes(
             cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["consumer.py"]))),
             cwd=workspace, env=_isolated_environment(cli, workspace),
             stdin=b"", timeout=10, max_output_bytes=4096,
         ).stdout
+        outputs.append(output.strip())
+        return output
 
-    result = relocation_probe(tmp_path, files, observe=observe, delete_files=["legacy.py"])
+    result = relocation_probe(tmp_path, {name: name for name in originals},
+                              observe=observe, delete_files=["legacy.py"])
     assert result["schema"] == "xprobe-deletion/1"
-    assert result["status"] == "deletion_failed"
-    assert result["error_type"] == "CalledProcessError"
-    assert result["candidate_sha256"] is None
+    assert result["status"] == status
+    assert result["candidate_attempted"] is True
+    assert result["error_type"] == ("CalledProcessError" if candidate is None else None)
+    assert (result["candidate_sha256"] is None) == (candidate is None)
+    assert (result["baseline_sha256"] == result["candidate_sha256"]) == (status == "pass")
+    assert outputs == ([baseline] if candidate is None else [baseline, candidate])
     assert result["deleted_files"] == ["legacy.py"]
     assert result["deleted_definitions"] == {}
+    assert result["mutation_plan"]["files_removed"] == 1
+    assert len(roots) == 2 and all(not root.exists() for root in roots)
     assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
-
-    (tmp_path / "consumer.py").write_bytes(b"from canonical import calculate\nprint(calculate())\n")
-    result = relocation_probe(tmp_path, files, observe=observe, delete_files=["legacy.py"])
-    assert result["status"] == "pass"
-    assert result["baseline_sha256"] == result["candidate_sha256"]
-    assert all(not root.exists() for root in roots)
 
 
 @pytest.mark.parametrize("consumer, status", [
