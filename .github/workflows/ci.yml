@@ -101,7 +101,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Defer macOS portability to the existing daily full run.
+        os: ${{ fromJSON(github.event_name == 'schedule' && github.event.schedule == '49 21 * * *' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         node: ['26', latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,7 +157,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Defer macOS portability to the existing daily full run.
+        os: ${{ fromJSON(github.event_name == 'schedule' && github.event.schedule == '49 21 * * *' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         python: ["3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -225,7 +227,7 @@ jobs:
     with:
       producer-failed: ${{ contains(needs.*.result, 'failure') }}
       commit-sha: ${{ github.sha }}
-      expected-reports: '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-macos-latest-py3.15/junit.xml","test-report-relocation-py3.12/relocation-3.12.xml"]'
+      expected-reports: ${{ github.event_name == 'schedule' && github.event.schedule == '49 21 * * *' && '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-macos-latest-py3.15/junit.xml","test-report-relocation-py3.12/relocation-3.12.xml"]' || '["test-report-ubuntu-latest-py3.15/junit.xml","test-report-windows-latest-py3.15/junit.xml","test-report-relocation-py3.12/relocation-3.12.xml"]' }}
       artifact-pattern: "test-report-*"
       output-artifact: failure-identity
 
