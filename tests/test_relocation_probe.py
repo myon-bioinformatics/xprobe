@@ -244,6 +244,8 @@ def test_batch_reuse_retains_revalidation_gates(tmp_path, monkeypatch, fault, er
     assert len(staged) == {"candidate_stage": 3, "baseline_stage": 4,
                            "missing_source": 2, "oversized_source": 2}[fault]
     assert all(not path.exists() for path in staged)
+    assert all(not (path.parent.parent if path.name == "tool.py" else path.parent).exists()
+               for path in staged)
     if fault == "missing_source":
         assert not original.exists()
     else:
