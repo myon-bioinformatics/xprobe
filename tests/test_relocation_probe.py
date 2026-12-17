@@ -1628,8 +1628,11 @@ def test_remove_declared_bytecode_cache_from_real_xprobe(tmp_path, cli, source_a
     "invalidation_mode, check_policy, expected_origin, expected_status",
     [
         ("CHECKED_HASH", "default", b"source", "pass"),
+        ("CHECKED_HASH", "always", b"source", "pass"),
+        ("CHECKED_HASH", "never", b"stale", "output_changed"),
         ("UNCHECKED_HASH", "default", b"stale", "output_changed"),
         ("UNCHECKED_HASH", "always", b"source", "pass"),
+        ("UNCHECKED_HASH", "never", b"stale", "output_changed"),
     ],
 )
 def test_remove_stale_bytecode_cache_observes_output_change(
