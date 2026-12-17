@@ -650,21 +650,33 @@ def test_combined_mutated_byte_limit(tmp_path):
                          python_renames={"a.py": {"a": "long"}})
 
 
-@pytest.mark.parametrize("consumer, status, baseline, candidate", [
+@pytest.mark.parametrize("consumer, removed, status, baseline, candidate", [
     (b"from canonical import calculate\nprint(calculate())\n",
-     "pass", b"42", b"42"),
+     ["legacy.py"], "pass", b"42", b"42"),
     (b"from legacy import calculate\nprint(calculate())\n",
-     "deletion_failed", b"42", None),
+     ["legacy.py"], "deletion_failed", b"42", None),
     (b"from importlib.util import find_spec\nprint(find_spec('legacy') is not None)\n",
-     "output_changed", b"True", b"False"),
-], ids=["unused", "required", "dynamic-discovery"])
+     ["legacy.py"], "output_changed", b"True", b"False"),
+    # Each alternative is removable on its own, but removing both loses the
+    # consumer's only available implementation.
+    *[(b"try:\n    from legacy import calculate\n"
+       b"except ModuleNotFoundError:\n    from backup import calculate\n"
+       b"print(calculate())\n", removed, status, b"42", candidate)
+      for removed, status, candidate in (
+          (["legacy.py"], "pass", b"42"),
+          (["backup.py"], "pass", b"42"),
+          (["backup.py", "legacy.py"], "deletion_failed", None),
+      )],
+], ids=["unused", "required", "dynamic-discovery",
+        "fallback-legacy", "fallback-backup", "fallback-both"])
 def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consumer,
-                                                           status, baseline, candidate):
+                                                           removed, status, baseline, candidate):
     import sys
 
     originals = {
         "canonical.py": b"def calculate():\n    return 42\n",
         "legacy.py": b"from canonical import calculate\n",
+        "backup.py": b"from canonical import calculate\n",
         "consumer.py": consumer,
     }
     for name, data in originals.items():
@@ -673,9 +685,10 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
 
     def observe(workspace, placements):
         roots.append(workspace)
-        present = len(roots) == 1
-        assert ("legacy.py" in placements) == present
-        assert (workspace / "legacy.py").is_file() == present
+        expected = set(originals) - (set(removed) if len(roots) == 2 else set())
+        assert set(placements) == expected
+        for name in originals:
+            assert (workspace / name).is_file() == (name in expected)
         output = cli.run_command_bytes(
             cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["consumer.py"]))),
             cwd=workspace, env=_isolated_environment(cli, workspace),
@@ -685,7 +698,7 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
         return output
 
     result = relocation_probe(tmp_path, {name: name for name in originals},
-                              observe=observe, delete_files=["legacy.py"])
+                              observe=observe, delete_files=removed)
     assert result["schema"] == "xprobe-deletion/1"
     assert result["status"] == status
     assert result["candidate_attempted"] is True
@@ -693,9 +706,9 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
     assert (result["candidate_sha256"] is None) == (candidate is None)
     assert (result["baseline_sha256"] == result["candidate_sha256"]) == (status == "pass")
     assert outputs == ([baseline] if candidate is None else [baseline, candidate])
-    assert result["deleted_files"] == ["legacy.py"]
+    assert result["deleted_files"] == sorted(removed)
     assert result["deleted_definitions"] == {}
-    assert result["mutation_plan"]["files_removed"] == 1
+    assert result["mutation_plan"]["files_removed"] == len(removed)
     assert len(roots) == 2 and all(not root.exists() for root in roots)
     assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
 
