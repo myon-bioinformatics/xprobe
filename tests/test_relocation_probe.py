@@ -203,21 +203,53 @@ def test_batch_same_output_does_not_authorize_different_source_sets(tmp_path):
     assert original.read_bytes() == b"payload" and asset.read_bytes() == b"unused"
 
 
-def test_batch_reuse_retains_staging_error_gate(tmp_path, monkeypatch):
-    source(tmp_path)
+@pytest.mark.parametrize("fault, error, message", [
+    ("candidate_stage", OSError, "candidate_stage"),
+    ("baseline_stage", OSError, "baseline_stage"),
+    ("missing_source", ValueError, "declared source is not a regular file"),
+    ("oversized_source", ValueError, "declared source bytes exceed max_bytes"),
+])
+def test_batch_reuse_retains_revalidation_gates(tmp_path, monkeypatch, fault, error, message):
+    original = source(tmp_path)
     calls = []
+    staged = []
     original_open = Path.open
 
     def open_file(path, *args, **kwargs):
-        if path.name == "blocked.py" and args and args[0] == "xb":
-            raise OSError("candidate staging failure")
+        if args and args[0] == "xb":
+            staged.append(path)
+            if len(calls) == 2 and (
+                (fault == "candidate_stage" and path.name == "blocked.py")
+                or (fault == "baseline_stage" and path.name == "tool.py")
+            ):
+                raise OSError(fault)
         return original_open(path, *args, **kwargs)
+
+    def observe(root, placements):
+        calls.append(root)
+        assert placements["scripts/tool.py"].read_bytes() == b"payload"
+        if len(calls) == 2:
+            # Adversarial fixture changes between trials, not probe side effects.
+            if fault == "missing_source":
+                original.unlink()
+            elif fault == "oversized_source":
+                original.write_bytes(b"payload!")
+        return b"ok"
 
     monkeypatch.setattr(Path, "open", open_file)
     trials = [{"files": {"scripts/tool.py": name}} for name in ("moved.py", "blocked.py")]
-    with pytest.raises(OSError, match="candidate staging failure"):
-        relocation_probe_batch(tmp_path, trials, observe=lambda root, _: calls.append(root) or b"ok")
+    with pytest.raises(error, match=message):
+        relocation_probe_batch(tmp_path, trials, observe=observe, max_bytes=7)
     assert len(calls) == 2 and all(not root.exists() for root in calls)
+    assert len(staged) == {"candidate_stage": 3, "baseline_stage": 4,
+                           "missing_source": 2, "oversized_source": 2}[fault]
+    assert all(not path.exists() for path in staged)
+    assert all(not (path.parent.parent if path.name == "tool.py" else path.parent).exists()
+               for path in staged)
+    if fault == "missing_source":
+        assert not original.exists()
+    else:
+        assert original.read_bytes() == (b"payload!" if fault == "oversized_source" else b"payload")
 
 
 
