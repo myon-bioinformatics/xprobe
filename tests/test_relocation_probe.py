@@ -1594,6 +1594,27 @@ def test_seeded_relocation_factor_cases_exercise_coordinated_real_source(tmp_pat
     assert not (tmp_path / "assets").exists()
 
 
+@pytest.mark.parametrize("max_order,total", [(1, 12), (2, 78), (12, 4095)])
+def test_single_factor_plan_does_not_enumerate_unselected_combinations(monkeypatch, max_order, total):
+    import hashlib
+    import itertools
+    from xprobe import relocation_factor_cases
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("zero combination budget must not enumerate or hash combinations")
+
+    ids = [f"f{i:02}" for i in range(12)]
+    with monkeypatch.context() as patch:
+        patch.setattr(itertools, "combinations", unexpected)
+        patch.setattr(hashlib, "sha256", unexpected)
+        plan = relocation_factor_cases(list(reversed(ids)), seed=42,
+                                       max_order=max_order, combination_count=0)
+    assert plan["candidate_total"] == total
+    assert plan["selected_count"] == 12
+    assert plan["all_candidates_selected"] is (total == 12)
+    assert plan["cases"] == [{"id": name, "factors": [name]} for name in ids]
+
+
 @pytest.mark.parametrize("ids, options", [
     ([], {}), (["a", "a"], {}), (["a+b"], {}), (["a"], {"seed": True}),
     (["a"], {"seed": 2**63}), (["a"], {"max_order": 0}),
