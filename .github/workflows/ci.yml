@@ -41,7 +41,7 @@ jobs:
 
       - name: Relocation acceptance (Python 3.12)
         if: ${{ !cancelled() }}
-        run: uv run --locked --python 3.12 pytest -q tests/test_relocation_probe.py --junitxml reports/relocation-3.12.xml
+        run: uv run --locked --python 3.12 pytest -q tests/test_relocation_probe.py tests/test_xprobe_boundaries.py --junitxml reports/relocation-3.12.xml
       - name: Preserve relocation acceptance JUnit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
