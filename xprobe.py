@@ -314,6 +314,7 @@ def relocation_factor_cases(factor_ids, *, seed=0, combination_count=32, max_ord
     """
     from hashlib import sha256
     from itertools import combinations
+    from math import comb
 
     if (not isinstance(factor_ids, (list, tuple)) or not 1 <= len(factor_ids) <= 12
             or any(not isinstance(name, str)
@@ -328,20 +329,23 @@ def relocation_factor_cases(factor_ids, *, seed=0, combination_count=32, max_ord
     if type(max_order) is not int or not 1 <= max_order <= 12:
         raise ValueError("max_order must be an integer in 1..12")
     names = sorted(factor_ids)
-    combos = [group for size in range(2, min(max_order, len(names)) + 1)
-              for group in combinations(names, size)]
+    sizes = range(2, min(max_order, len(names)) + 1)
+    combo_total = sum(comb(len(names), size) for size in sizes)
     def order(group):
         # Rank a stable serialization, not an interpreter-specific shuffle.
         encoded = json.dumps([seed, *group], separators=(",", ":")).encode("ascii")
         return sha256(encoded).digest(), group
 
-    selected = sorted(combos, key=order)[:combination_count]
+    selected = []
+    if combination_count:
+        combos = (group for size in sizes for group in combinations(names, size))
+        selected = sorted(combos, key=order)[:combination_count]
     cases = [(name,) for name in names] + selected
     return {"schema": "xprobe-relocation-factors/1", "seed": seed,
             "max_order": max_order, "combination_count": combination_count,
-            "candidate_total": len(names) + len(combos),
+            "candidate_total": len(names) + combo_total,
             "selected_count": len(cases),
-            "all_candidates_selected": len(selected) == len(combos),
+            "all_candidates_selected": len(selected) == combo_total,
             "cases": [{"id": "+".join(group), "factors": list(group)} for group in cases]}
 
 
