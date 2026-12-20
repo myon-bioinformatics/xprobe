@@ -105,3 +105,34 @@ def test_exact_wire_mutation_distinguishes_semantic_equivalence(before, after, s
     assert semantic["passed"] is (not semantic_equal)
     assert semantic["survived"] == int(semantic_equal)
     assert semantic["errors"] == 0
+
+def test_reference_mutation_reuses_rule_byte_lengths_with_overlapping_sites():
+    source = "日日日"
+    context = {"source": source, "replacements": [("日日", "😀😀")],
+               "seed": 42, "count": 2, "max_bytes": 11}
+    observations = []
+
+    def check(value):
+        observations.append(value)
+        return value == source
+
+    report = xprobe.probe_reference_mutations(**context, check=check)
+    xprobe.verify_reference_mutation_receipt(report, context=context)
+    assert report["passed"] and report["candidate_total"] == 2
+    assert {trial["offset"] for trial in report["mutations"]} == {0, 1}
+    assert observations[0] == source
+    assert set(observations[1:]) == {"😀😀日", "日😀😀"}
+    assert len(observations) == 3
+    observations.clear()
+    with pytest.raises(ValueError, match="mutant exceeds byte limit"):
+        xprobe.probe_reference_mutations(**{**context, "max_bytes": 10}, check=check)
+    assert not observations
+
+    # An absent literal has no mutant, even if its hypothetical output
+    # would exceed the byte limit. Do not turn missing evidence into an error.
+    absent = {**context, "replacements": [("本", "😀😀")], "max_bytes": 9}
+    report = xprobe.probe_reference_mutations(**absent, check=check)
+    xprobe.verify_reference_mutation_receipt(report, context=absent)
+    assert report["status"] == "missing_reference"
+    assert report["candidate_total"] == report["selected_count"] == 0
+    assert not report["passed"] and observations == [source]
