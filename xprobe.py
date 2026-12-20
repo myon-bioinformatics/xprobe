@@ -2335,15 +2335,24 @@ def _reference_mutation_plan(source, *, replacements, seed, count,
     if not isinstance(replacements, (list, tuple)) or not replacements:
         raise ValueError("expected explicit nonempty replacement pairs")
     rules = []
+    seen = set()
     candidates = []
     missing = []
     for index, pair in enumerate(replacements):
         if (not isinstance(pair, (list, tuple)) or len(pair) != 2
                 or any(not isinstance(x, str) or not x for x in pair)
-                or pair[0] == pair[1] or tuple(pair) in rules):
+                or pair[0] == pair[1]):
             raise ValueError("invalid or duplicate replacement pair")
+        key = tuple(pair)
+        # Preserve equality semantics for accepted str subclasses.
+        if seen is not None and (type(key[0]) is not str or type(key[1]) is not str):
+            seen = None
+        if key in (rules if seen is None else seen):
+            raise ValueError("invalid or duplicate replacement pair")
+        rules.append(key)
+        if seen is not None:
+            seen.add(key)
         current, replacement = pair
-        rules.append(tuple(pair))
         current_bytes = len(current.encode("utf-8"))
         replacement_bytes = len(replacement.encode("utf-8"))
         if max(current_bytes, replacement_bytes) > max_bytes:
