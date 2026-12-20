@@ -136,3 +136,47 @@ def test_reference_mutation_reuses_rule_byte_lengths_with_overlapping_sites():
     assert report["status"] == "missing_reference"
     assert report["candidate_total"] == report["selected_count"] == 0
     assert not report["passed"] and observations == [source]
+
+
+def test_reference_mutation_rule_order_and_late_duplicates():
+    source = "a 日"
+    rules = [["a", "b"], ("日", "本"), ("a", "c")]
+    context = {"source": source, "replacements": rules, "seed": 193, "count": 3}
+    report = xprobe.probe_reference_mutations(**context, check=lambda value: value == source)
+    xprobe.verify_reference_mutation_receipt(report, context=context)
+    assert report["passed"]
+    assert {(row["rule"], row["offset"]) for row in report["mutations"]} == {
+        (0, 0), (1, 2), (2, 0)}
+    missing = [(f"absent_{i}", "new") for i in range(1000)]
+    absent = {**context, "replacements": missing + rules}
+    observations = []
+
+    def check(value):
+        observations.append(value)
+        return value == source
+
+    report = xprobe.probe_reference_mutations(**absent, check=check)
+    xprobe.verify_reference_mutation_receipt(report, context=absent)
+    assert report["missing_rules"] == list(range(1000))
+    assert report["candidate_total"] == 3 and report["selected_count"] == 0
+    assert not report["passed"] and observations == [source]
+    observations.clear()
+    with pytest.raises(ValueError, match="invalid or duplicate replacement pair"):
+        xprobe.probe_reference_mutations(
+            **{**absent, "replacements": missing + rules + [list(missing[0])]}, check=check)
+    assert not observations
+
+
+def test_reference_mutation_accepts_unhashable_string_subclasses():
+    class Text(str):
+        __hash__ = None
+
+    context = {"source": "ab", "replacements": [("a", "z"), (Text("b"), "y")],
+               "seed": 193, "count": 2}
+    report = xprobe.probe_reference_mutations(**context, check=lambda value: value == "ab")
+    xprobe.verify_reference_mutation_receipt(report, context=context)
+    assert report["passed"]
+    with pytest.raises(ValueError, match="invalid or duplicate replacement pair"):
+        xprobe.probe_reference_mutations(
+            **{**context, "replacements": context["replacements"] + [("b", "y")]},
+            check=lambda value: pytest.fail("invalid plan observed"))
