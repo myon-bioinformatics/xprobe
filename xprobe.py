@@ -2344,15 +2344,18 @@ def _reference_mutation_plan(source, *, replacements, seed, count,
             raise ValueError("invalid or duplicate replacement pair")
         current, replacement = pair
         rules.append(tuple(pair))
-        if max(len(current.encode("utf-8")), len(replacement.encode("utf-8"))) > max_bytes:
+        current_bytes = len(current.encode("utf-8"))
+        replacement_bytes = len(replacement.encode("utf-8"))
+        if max(current_bytes, replacement_bytes) > max_bytes:
             raise ValueError("replacement exceeds byte limit")
+        mutant_bytes = len(raw) - current_bytes + replacement_bytes
         pos = source.find(current)
         if pos < 0:
             missing.append(index)
         while pos >= 0:
             if len(candidates) >= max_candidates:
                 raise ValueError("mutation candidate limit exceeded")
-            if len(raw) - len(current.encode("utf-8")) + len(replacement.encode("utf-8")) > max_bytes:
+            if mutant_bytes > max_bytes:
                 raise ValueError("mutant exceeds byte limit")
             candidates.append((index, pos))
             # Each start offset is an independent single-site hypothesis, even
