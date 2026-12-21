@@ -14,6 +14,8 @@ Single-file, standard-library Python toolkit for text search, boundary-case prob
 
 📘 [利用ガイド / Usage guide](https://myon-bioinformatics.github.io/xprobe/) (GitHub Pages)
 
+[Performance evidence](#integer-popcount-for-exact-factor-selection)
+
 For bounded, browser-free comparison of explicit Python/Node command adapters,
 see [portable I/O contracts](docs/portable-contracts.md). This optional
 `contract_probe.py` CLI reuses `run_cases`; it does not change the single-file API.
@@ -984,3 +986,55 @@ step does not yet resolve individual closure references, methods, imports or
 scope-normalized duplicate fingerprints for unsupported scopes. See
 [stdlib discovery](docs/stdlib-discovery.md#scope-aware-renamed-fingerprints)
 for the supported normalization and explicit incomplete cases.
+
+## Integer popcount for exact factor selection
+
+The opt-in greedy selector now counts marginal pair coverage with `int.bit_count`
+rather than allocating a binary string for every candidate at every selection step.
+The Python 3.9 runtime fallback is retired; the historical comparison remains reproducible
+through the benchmark hook.
+No feature, pair, candidate, or coverage bit is removed. The public output schema,
+ID tie ordering and fill-to-budget behavior remain unchanged. No dependencies added.
+
+```sh
+python -S -m unittest discover -s tests -p test_factor_popcount.py -v
+python -S scripts/benchmark_factor_popcount.py
+```
+
+Tests compare complete selected records with an independent set-based greedy oracle
+on fixed-seed inputs (0/1/8/64/256 pairs, 40 candidates, five budgets), the real
+built-in corpus, empty candidates, and equal-gain ties.
+
+### Measurement
+
+2026-11-04, Linux x86_64, CPython 3.12.14. Built-in corpus: 36 candidates,
+42 pairs, selection budget 20. One warmup and 21 timed samples per implementation,
+with alternating execution order. The benchmark switches only the popcount helper
+and verifies identical selected IDs in every run. Raw samples, input SHA-256 and
+selected IDs are in the TOON below. New runs report one
+`environment` snapshot from vendored `yourself.collect()` instead of independent
+Python/platform strings. The original measurement is unchanged.
+
+Median full greedy selection: binary string 246,542 ns → integer 164,708 ns
+(about 33.2% lower in this local measurement). This includes mask construction and
+selection, but excludes generation of the input corpus. It is not evidence of CI
+or build-time acceleration, lower distribution size, or a general application-wide
+speedup. Bitmask width and the stored corpus remain unchanged.
+
+~~~toon performance-evidence
+python: "3.12.14 (main, Aug 25 2026, 14:00:49) [Clang 22.1.3 ]"
+platform: Linux-6.18.57-x86_64-with-glibc2.39
+candidate_count: 36
+pair_count: 42
+budget: 20
+input_sha256: c39d8b4fbfe01c2f453de196c69a7e472ca654fa9a1bc11aee569bdcfb8bd34e
+selected_ids[20]: factor-v1-newline-large,factor-v1-newline-negative,factor-v1-newline-none,factor-v1-newline-positive,factor-v1-newline-wrong_type,factor-v1-newline-zero,factor-v1-empty-large,factor-v1-empty-negative,factor-v1-empty-none,factor-v1-empty-positive,factor-v1-empty-wrong_type,factor-v1-empty-zero,factor-v1-long-large,factor-v1-long-negative,factor-v1-long-none,factor-v1-long-positive,factor-v1-long-wrong_type,factor-v1-long-zero,factor-v1-nul-large,factor-v1-nul-negative
+samples_ns:
+  binary_string[21]: 232921,246542,227012,225219,225670,241524,369156,338279,229095,255324,312711,351119,230628,245290,246631,245930,288084,261014,227392,265309,263688
+  integer[21]: 198038,166671,161033,172029,159300,158999,186381,163066,224949,168333,299982,164708,378530,192009,160722,158879,160602,158139,229325,158929,159801
+median_ns:
+  binary_string: 246542
+  integer: 164708
+dependencies_added: 0
+build_time_improvement: null
+~~~
