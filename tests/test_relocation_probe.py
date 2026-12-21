@@ -1875,6 +1875,20 @@ def test_ast_mutation_catalog_rejects_compiler_invalid_candidate():
         python_ast_mutation_catalog(source)
 
 
+@pytest.mark.parametrize("value", [1, 3], ids=["lost-mutation", "different-mutation"])
+def test_ast_mutation_catalog_rejects_compilable_unparser_drift(monkeypatch, value):
+    import ast
+
+    source = "def f():\n    return 1\n"
+    # The intended candidate returns 2. Both replacement texts compile, but
+    # neither represents that candidate (1 loses it, 3 introduces another).
+    drift = f"def f():\n    return {value}\n"
+    compile(drift, "<drift>", "exec", dont_inherit=True)
+    monkeypatch.setattr(ast, "unparse", lambda tree: drift)
+    with pytest.raises(ValueError, match="return-0 changed AST during unparsing"):
+        python_ast_mutation_catalog(source)
+
+
 @pytest.mark.parametrize("source_available", [True, False], ids=["source-cache", "bytecode-only"])
 def test_remove_declared_bytecode_cache_from_real_xprobe(tmp_path, cli, source_available):
     import importlib.util
