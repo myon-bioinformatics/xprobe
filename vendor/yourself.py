@@ -2021,12 +2021,12 @@ def main(argv=None):
     parser.add_argument("--minimal", action="store_true",
                         help="OS/runtime only; omit workspace and tool observations")
     parser.add_argument("--no-network", action="store_true",
-                        help="omit host name, addresses, routes, DNS and container hints")
+                        help="omit host name, addresses, routes, DNS, listeners, hosts mappings and container hints")
     parser.add_argument("--no-probes", action="store_true",
-                        help="do not run the docker / nvidia-smi probes")
+                        help="do not run the docker / getent / nvidia-smi probes")
     parser.add_argument("--reach", nargs="+", metavar="HOST",
                         help="opt-in: TCP + TLS handshake to each HOST[:PORT] (via HTTPS_PROXY unless NO_PROXY); "
-                             "prints one line per host and exits 1 unless all are ok")
+                             "prints one line per host, or JSON with --format json, and exits 1 unless all are ok")
     parser.add_argument("--reach-timeout", type=float, default=5,help="seconds per --reach host (default: %(default)s)")
     parser.add_argument("--runner-env", action="store_true",
                         help="emit CI runner image fingerprint (offline by default)")
