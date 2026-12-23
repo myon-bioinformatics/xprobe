@@ -304,6 +304,69 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     assert fixture["path"] == "reports/controlled-failure/"
 
 
+def _assert_sentinel_gate(job):
+    # 🐺 Err-o-RoadRunner watches the one Linux suite run; 🎭 NagoyAction gates the declared propositions on its observation.
+    deps, facts = ".test-deps/sentinel", "reports/sentinel/sentinel-facts.json"
+    suite = "python -S scripts/run_coverage_tests.py"
+    observed = "        if: ${{ !cancelled() && hashFiles('reports/sentinel/sentinel-facts.json') != '' }}"
+    steps = job.split("\n      - ")
+    run = next(i for i, step in enumerate(steps) if "          " + suite in step.splitlines())
+    folded = lambda step: " ".join(line.strip() for line in step.split("        run: >-\n", 1)[1].splitlines() if line.startswith("          "))
+    # Linux only (/proc facts are unknown elsewhere); default --exit-mode child keeps the suite's exit code.
+    assert folded(steps[run]) == (
+        "${{ matrix.os == 'ubuntu-latest' && '"
+        f"python -S {deps}/erroroadrunner/erroroadrunner.py run --timeout 300 --summary"
+        f" --junit reports/junit.xml --report-json reports/sentinel/sentinel.json --facts-json {facts}"
+        ' --require "finishes=timed_out == false" --require "not_hung=hung == false"'
+        ' --expect "keeps_talking=longest_silence_seconds < 60" --'
+        f"' || '' }}}} {suite}")
+    gate, keep = steps[run + 1], steps[run + 2]
+    assert steps[run + 3].startswith("name: Collect failure identities with the shared importer\n        if: always()\n")
+    assert observed in gate.splitlines() and "continue-on-error" not in gate
+    assert folded(gate) == (
+        f"python -S {deps}/nagoyaction/nagoyaction.py role-report {facts} --observation run={facts}"
+        ' --scope "${{ github.run_id }}/attempt-${{ github.run_attempt }}/${{ matrix.os }}-py${{ matrix.python }}"'
+        f" --onto-source {deps}/onto/onto.py --pyth-source {deps}/pythdragoras/pythlib/conditions.py"
+        f" --saka-source {deps}/sakanalytics/sakalib/metrics.py --report reports/sentinel/role-report.json")
+    # Not test-report-*: the collector's expected reports and artifact pattern stay exact.
+    for expected in ("uses: actions/upload-artifact@", observed.strip(),
+                     "          name: sentinel-${{ matrix.os }}-py${{ matrix.python }}",
+                     "          path: reports/sentinel/", "          if-no-files-found: error", "          retention-days: 14"):
+        assert expected in keep
+    providers = {}
+    for step in steps[:run]:
+        if f"          path: {deps}/" in step:
+            providers[step.split("          repository: ", 1)[1].splitlines()[0]] = step
+    assert sorted(providers) == [f"myon-bioinformatics/{name}" for name in (
+        "Err-o-RoadRunner", "NagoyAction", "ONTO", "PythDRagoras", "SakAnalytics")]
+    for step in providers.values():  # 🔁 own sources follow main; only the files the two commands load
+        for expected in ("          ref: main", "          sparse-checkout: |", "          sparse-checkout-cone-mode: false",
+                         "          persist-credentials: false", "        if: matrix.os == 'ubuntu-latest'"):
+            assert expected in step.splitlines()
+
+
+def test_linux_suite_runs_under_the_sentinel_and_its_propositions_gate_the_job():
+    job = fleet.workflow_job(ROOT, "test")
+    _assert_sentinel_gate(job)
+    assert ".test-deps/" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "    timeout-minutes: 10\n" in job
+    gate_if = ("      - name: Gate the suite observation on its declared propositions\n"
+               "        if: ${{ !cancelled() && hashFiles('reports/sentinel/sentinel-facts.json') != '' }}")
+    for old, new in (
+            (' --require "not_hung=hung == false"', ""),
+            ("run --timeout 300 --summary", "run --timeout 300 --summary --exit-mode signal"),
+            ("matrix.os == 'ubuntu-latest' && 'python -S .test-deps", "matrix.os != 'macos-latest' && 'python -S .test-deps"),
+            (gate_if, gate_if + "\n        continue-on-error: true"),
+            ("--observation run=reports/sentinel/sentinel-facts.json", "--observation run=reports/other.json"),
+            ("name: sentinel-${{ matrix.os }}", "name: test-report-sentinel-${{ matrix.os }}"),
+            ("          python -S scripts/run_coverage_tests.py\n", "          python -S scripts/run_coverage_tests.py || true\n"),
+            ("repository: myon-bioinformatics/PythDRagoras\n          ref: main", "repository: myon-bioinformatics/PythDRagoras\n          ref: v1")):
+        mutated = job.replace(old, new)
+        assert mutated != job, old
+        with pytest.raises((AssertionError, StopIteration)):
+            _assert_sentinel_gate(mutated)
+
+
 def test_retired_runtime_lane_is_absorbed_by_primary_ci():
     doc = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
     assert doc["on"]["schedule"] == [{"cron": "49 21 * * *"}, {"cron": "49 0-20,22-23 * * *"}]

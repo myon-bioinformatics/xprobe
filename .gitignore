@@ -4,6 +4,7 @@ __pycache__/
 htmlcov/
 .venv/
 reports/
+.test-deps/
 node_modules/
 build/
 
