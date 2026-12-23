@@ -109,14 +109,26 @@ def test_stdlib_runtime_and_os_test_matrix_use_python_315():
     workflow = yaml.load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     assert workflow["on"]["schedule"] == [{"cron": "49 21 * * *"}, {"cron": "49 0-20,22-23 * * *"}]
     jobs = workflow["jobs"]
-    for name, axis, values in (("test", "python", ["3.15"]), ("node", "node", ["26", "latest"])):
-        matrix = jobs[name]["strategy"]["matrix"]
-        assert matrix[axis] == values
-        assert _daily_routine_json(matrix["os"], matrix=True) == (
-            ["ubuntu-latest", "windows-latest", "macos-latest"],
-            ["ubuntu-latest", "windows-latest"],
-        )
-        assert jobs[name]["if"] == "github.event.schedule != '49 0-20,22-23 * * *'"
+    matrix = jobs["test"]["strategy"]["matrix"]
+    assert matrix["python"] == ["3.15"]
+    assert _daily_routine_json(matrix["os"], matrix=True) == (
+        ["ubuntu-latest", "windows-latest", "macos-latest"],
+        ["ubuntu-latest", "windows-latest"],
+    )
+    assert jobs["test"]["if"] == "github.event.schedule != '49 0-20,22-23 * * *'"
+    # 🟢 The Node-only smoke rides on each pytest runner: the Node 26 floor, then latest (no separate jobs).
+    assert "node" not in jobs and "vendor-locked" not in jobs
+    steps = jobs["test"]["steps"]
+    nodes = [step["with"]["node-version"] for step in steps if step.get("uses", "").startswith("actions/setup-node@")]
+    assert nodes == ["26.15.1", "latest"]
+    smoke = [step for step in steps if step.get("run") == "node --test tests/xprobe.test.cjs"]
+    assert [step["name"] for step in smoke] == ["Node-only (Node 26)", "Node-only (Node latest)"]
+    assert all(step["if"] == "${{ !cancelled() }}" for step in smoke)
+    assert steps.index(smoke[0]) > next(i for i, step in enumerate(steps) if step.get("name") == "Test with branch coverage")
+    # 🔒 The locked vendor snapshot is recreated from its pins beside the parity comparison.
+    recreate = next(step for step in jobs["python-result-parity"]["steps"]
+                    if step.get("name") == "Verify and recreate locked vendor snapshot")
+    assert recreate["run"].endswith("python -S .vendor-sync-tools/tools/vendor_sync.py recreate --manifest vendor.lock.json")
 
 
 @pytest.mark.parametrize(("os_name", "run_all", "suites", "files", "coverage_gate"), [
@@ -256,7 +268,7 @@ class ScriptsDescribeThemselves(unittest.TestCase):
 def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     collector = jobs["failure-identity"]
-    assert collector["needs"] == ["changes", "node", "vendor-locked", "actionlint", "test", "python-result-parity"]
+    assert collector["needs"] == ["changes", "actionlint", "test", "python-result-parity"]
     assert collector["if"] == "${{ !cancelled() && (github.event.schedule != '49 0-20,22-23 * * *' || contains(needs.*.result, 'failure')) }}"
     assert collector["permissions"] == {"contents": "read", "actions": "read"}
     assert collector["uses"] == fleet.PARENT + "/.github/workflows/reusable-junit-identity.yml@main"
