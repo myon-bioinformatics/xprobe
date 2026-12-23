@@ -50,6 +50,18 @@ jobs:
           path: reports/relocation-3.12.xml
           if-no-files-found: error
           retention-days: 14
+      # 🔒 The locked vendor snapshot is recreated from its pins on this runner (formerly its own job).
+      - name: Fetch pinned shared vendor tool
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: myon-bioinformatics/myon-bioinformatics
+          ref: main
+          path: .vendor-sync-tools
+          persist-credentials: false
+      - name: Verify and recreate locked vendor snapshot
+        if: ${{ !cancelled() }}
+        run: uv run --no-project --managed-python --python 3.15 -- python -S .vendor-sync-tools/tools/vendor_sync.py recreate --manifest vendor.lock.json
 
   changes:
     if: github.event.schedule != '49 0-20,22-23 * * *'
@@ -92,53 +104,6 @@ jobs:
               "xprobe_cli": ["tests/test_xprobe_cli.py"],
               "xprobe_direct": ["tests/test_xprobe_direct.py"]
             }
-
-  node:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
-    name: Node-only (${{ matrix.os }}, Node ${{ matrix.node }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        # Defer macOS portability to the existing daily full run.
-        os: ${{ fromJSON(github.event_name == 'schedule' && github.event.schedule == '49 21 * * *' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-        node: ['26', latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ matrix.node == '26' && '26.15.1' || matrix.node }}
-      - run: node --test tests/xprobe.test.cjs
-
-  vendor-locked:
-    if: github.event.schedule != '49 0-20,22-23 * * *'
-    name: Vendor locked baseline
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "latest"
-          python-version: "3.15"
-          activate-environment: true
-          enable-cache: true
-          # Pull requests restore the cache and never write it; only main saves it.
-          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          prune-cache: true
-      - name: Fetch pinned shared vendor tool
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: myon-bioinformatics/myon-bioinformatics
-          ref: main
-          path: .vendor-sync-tools
-          persist-credentials: false
-      - name: Verify and recreate locked vendor snapshot
-        shell: bash
-        run: python -S .vendor-sync-tools/tools/vendor_sync.py recreate --manifest vendor.lock.json
 
   actionlint:
     if: github.event.schedule != '49 0-20,22-23 * * *'
@@ -238,9 +203,20 @@ jobs:
           path: reports/controlled-failure/
           if-no-files-found: warn
           retention-days: 14
+      # 🟢 Node-only smoke on the same runner (formerly 4 jobs): the Node 26 floor set up above, then latest.
+      - name: Node-only (Node 26)
+        if: ${{ !cancelled() }}
+        run: node --test tests/xprobe.test.cjs
+      - if: ${{ !cancelled() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: latest
+      - name: Node-only (Node latest)
+        if: ${{ !cancelled() }}
+        run: node --test tests/xprobe.test.cjs
 
   failure-identity:
-    needs: [changes, node, vendor-locked, actionlint, test, python-result-parity]
+    needs: [changes, actionlint, test, python-result-parity]
     if: ${{ !cancelled() && (github.event.schedule != '49 0-20,22-23 * * *' || contains(needs.*.result, 'failure')) }}
     permissions:
       contents: read
