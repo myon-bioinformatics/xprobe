@@ -320,29 +320,22 @@ def _assert_sentinel_gate(job):
         ' --require "finishes=timed_out == false" --require "not_hung=hung == false"'
         ' --expect "keeps_talking=longest_silence_seconds < 60" --'
         f"' || '' }}}} {suite}")
-    gate, keep = steps[run + 1], steps[run + 2]
-    assert steps[run + 3].startswith("name: Collect failure identities with the shared importer\n        if: always()\n")
-    assert observed in gate.splitlines() and "continue-on-error" not in gate
-    assert folded(gate) == (
-        f"python -S {deps}/nagoyaction/nagoyaction.py role-report {facts} --observation run={facts}"
-        ' --scope "${{ github.run_id }}/attempt-${{ github.run_attempt }}/${{ matrix.os }}-py${{ matrix.python }}"'
-        f" --onto-source {deps}/onto/onto.py --pyth-source {deps}/pythdragoras/pythlib/conditions.py"
-        f" --saka-source {deps}/sakanalytics/sakalib/metrics.py --report reports/sentinel/role-report.json")
+    # 🤝 The parent's shared action runs the role-report and keeps the observation even when the gate fails; its own
+    # contents (provider files, gate arguments, upload settings) are fixed by the parent's tests.
+    shared = "        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/sentinel@main"
+    body = lambda step: [line for line in step.splitlines() if not line.lstrip().startswith("#")]
+    assert steps[run + 2].startswith("name: Collect failure identities with the shared importer\n        if: always()\n")
     # Not test-report-*: the collector's expected reports and artifact pattern stay exact.
-    for expected in ("uses: actions/upload-artifact@", observed.strip(),
-                     "          name: sentinel-${{ matrix.os }}-py${{ matrix.python }}",
-                     "          path: reports/sentinel/", "          if-no-files-found: error", "          retention-days: 14"):
-        assert expected in keep
-    providers = {}
-    for step in steps[:run]:
-        if f"          path: {deps}/" in step:
-            providers[step.split("          repository: ", 1)[1].splitlines()[0]] = step
-    assert sorted(providers) == [f"myon-bioinformatics/{name}" for name in (
-        "Err-o-RoadRunner", "NagoyAction", "ONTO", "PythDRagoras", "SakAnalytics")]
-    for step in providers.values():  # 🔁 own sources follow main; only the files the two commands load
-        for expected in ("          ref: main", "          sparse-checkout: |", "          sparse-checkout-cone-mode: false",
-                         "          persist-credentials: false", "        if: matrix.os == 'ubuntu-latest'"):
-            assert expected in step.splitlines()
+    assert body(steps[run + 1]) == [
+        "name: Gate and preserve the suite observation", observed, shared, "        with:", "          stage: gate",
+        f"          path: {deps}", "          observation: reports/sentinel",
+        "          scope: ${{ github.run_id }}/attempt-${{ github.run_attempt }}/${{ matrix.os }}-py${{ matrix.python }}",
+        "          artifact: sentinel-${{ matrix.os }}-py${{ matrix.python }}"]
+    # 🔁 own sources follow main: one fetch, before the wrapped command, on the lane that is wrapped
+    fetch = ["name: Fetch the sentinel and its gate providers", "        if: matrix.os == 'ubuntu-latest'", shared,
+             "        with:", "          stage: fetch", f"          path: {deps}"]
+    assert [i for i, step in enumerate(steps) if "/.github/actions/sentinel" in step] == [
+        next(i for i, step in enumerate(steps[:run]) if body(step) == fetch), run + 1]
 
 
 def test_linux_suite_runs_under_the_sentinel_and_its_propositions_gate_the_job():
@@ -350,17 +343,26 @@ def test_linux_suite_runs_under_the_sentinel_and_its_propositions_gate_the_job()
     _assert_sentinel_gate(job)
     assert ".test-deps/" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "    timeout-minutes: 10\n" in job
-    gate_if = ("      - name: Gate the suite observation on its declared propositions\n"
+    gate_if = ("      - name: Gate and preserve the suite observation\n"
                "        if: ${{ !cancelled() && hashFiles('reports/sentinel/sentinel-facts.json') != '' }}")
+    fetch = ("        uses: myon-bioinformatics/myon-bioinformatics/.github/actions/sentinel@main\n"
+             "        with:\n          stage: fetch\n")
     for old, new in (
             (' --require "not_hung=hung == false"', ""),
             ("run --timeout 300 --summary", "run --timeout 300 --summary --exit-mode signal"),
             ("matrix.os == 'ubuntu-latest' && 'python -S .test-deps", "matrix.os != 'macos-latest' && 'python -S .test-deps"),
             (gate_if, gate_if + "\n        continue-on-error: true"),
-            ("--observation run=reports/sentinel/sentinel-facts.json", "--observation run=reports/other.json"),
-            ("name: sentinel-${{ matrix.os }}", "name: test-report-sentinel-${{ matrix.os }}"),
+            (gate_if, gate_if.replace("!cancelled() && ", "")),
+            ("          observation: reports/sentinel\n", "          observation: reports/other\n"),
+            ("          observation: reports/sentinel\n", ""),
+            ("          stage: gate\n          path: .test-deps/sentinel\n", "          stage: gate\n"),
+            ("          stage: gate\n", "          stage: fetch\n"),
+            ("artifact: sentinel-${{ matrix.os }}", "artifact: test-report-sentinel-${{ matrix.os }}"),
+            ("/attempt-${{ github.run_attempt }}/", "/"),
             ("          python -S scripts/run_coverage_tests.py\n", "          python -S scripts/run_coverage_tests.py || true\n"),
-            ("repository: myon-bioinformatics/PythDRagoras\n          ref: main", "repository: myon-bioinformatics/PythDRagoras\n          ref: v1")):
+            (fetch + "          path: .test-deps/sentinel\n", fetch),
+            (fetch, fetch.replace("@main", "@v1")),
+            ("        if: matrix.os == 'ubuntu-latest'\n" + fetch, fetch)):
         mutated = job.replace(old, new)
         assert mutated != job, old
         with pytest.raises((AssertionError, StopIteration)):
