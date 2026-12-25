@@ -42,12 +42,36 @@ jobs:
       - name: Relocation acceptance (Python 3.12)
         if: ${{ !cancelled() }}
         run: uv run --locked --python 3.12 pytest -q tests/test_relocation_probe.py tests/test_xprobe_boundaries.py --junitxml reports/relocation-3.12.xml
+      # 🧾 The producer binds the actual report bytes and checkout to its own Actions identity (#715).
+      - name: Checkout parent receipt writer
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: myon-bioinformatics/myon-bioinformatics
+          ref: main
+          path: shared-collector
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/ci_failure_handoff.py
+            /vendor/gh_identity.py
+          sparse-checkout-cone-mode: false
+      - name: Record producer receipt
+        if: always()
+        continue-on-error: true
+        env:
+          PYTHONPATH: shared-collector/vendor
+          RECEIPT_DIR: reports
+          PRODUCER_JOB_ID: ${{ job.check_run_id }}
+        run: python -S shared-collector/scripts/ci_failure_handoff.py producer-receipt
       - name: Preserve relocation acceptance JUnit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-report-relocation-py3.12
-          path: reports/relocation-3.12.xml
+          path: |
+            reports/relocation-3.12.xml
+            reports/producer-receipt.json
           if-no-files-found: error
           retention-days: 14
       # 🔒 The locked vendor snapshot is recreated from its pins on this runner (formerly its own job).
@@ -184,6 +208,28 @@ jobs:
           --repository "${{ github.repository }}"
           --report-id "${{ matrix.os }}-py${{ matrix.python }}-run${{ github.run_id }}-attempt${{ github.run_attempt }}"
           --output reports/failures.json
+      # 🧾 The producer binds the actual report bytes and checkout to its own Actions identity (#715).
+      - name: Checkout parent receipt writer
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: myon-bioinformatics/myon-bioinformatics
+          ref: main
+          path: shared-collector
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/ci_failure_handoff.py
+            /vendor/gh_identity.py
+          sparse-checkout-cone-mode: false
+      - name: Record producer receipt
+        if: always()
+        continue-on-error: true
+        env:
+          PYTHONPATH: shared-collector/vendor
+          RECEIPT_DIR: reports
+          PRODUCER_JOB_ID: ${{ job.check_run_id }}
+        run: python -S shared-collector/scripts/ci_failure_handoff.py producer-receipt
       - name: Preserve test report (including failed tests)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -193,6 +239,7 @@ jobs:
             reports/junit.xml
             reports/failures.json
             reports/pytest-events.jsonl
+            reports/producer-receipt.json
           if-no-files-found: error
           retention-days: 14
       - name: Preserve controlled-failure fixture evidence separately

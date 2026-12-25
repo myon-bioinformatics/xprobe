@@ -293,7 +293,9 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     assert upload["if"] == "always()"
     assert upload["uses"].startswith("actions/upload-artifact@")
     assert upload["with"]["if-no-files-found"] == "error"
-    report_path = upload["with"]["path"]
+    report_path, receipt_path = upload["with"]["path"].splitlines()
+    assert report_path == "reports/relocation-3.12.xml"
+    assert receipt_path == "reports/producer-receipt.json"
     assert "--junitxml " + report_path in relocation["run"]
     assert upload["with"]["name"].startswith(inputs["artifact-pattern"].removesuffix("*"))
     inventories = _daily_routine_json(inputs["expected-reports"])
@@ -311,10 +313,35 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     fixture = uploads["Preserve controlled-failure fixture evidence separately"]
     assert actual["name"].startswith("test-report-")
     assert actual["path"].splitlines() == [
-        "reports/junit.xml", "reports/failures.json", "reports/pytest-events.jsonl"
+        "reports/junit.xml", "reports/failures.json", "reports/pytest-events.jsonl", receipt_path
     ]
     assert not fixture["name"].startswith("test-report-")
     assert fixture["path"] == "reports/controlled-failure/"
+
+    # A missing receipt must leave raw reports available. Each producer (including the
+    # daily macOS matrix entry) uses the same canonical writer in its own job.
+    for job, upload_name in ((parity, "Preserve relocation acceptance JUnit"),
+                             (jobs["test"], "Preserve test report (including failed tests)")):
+        steps = job["steps"]
+        named = {step["name"]: step for step in steps if "name" in step}
+        fetch, receipt, raw = (named["Checkout parent receipt writer"], named["Record producer receipt"],
+                               named[upload_name])
+        assert steps.index(fetch) < steps.index(receipt) < steps.index(raw)
+        for step in (fetch, receipt):
+            assert step["if"] == "always()" and step["continue-on-error"] is True
+        assert fetch["uses"].startswith("actions/checkout@")
+        assert fetch["with"] == {
+            "repository": fleet.PARENT, "ref": PARENT_WORKFLOW_PIN, "path": "shared-collector",
+            "persist-credentials": False, "sparse-checkout-cone-mode": False,
+            "sparse-checkout": "/scripts/ci_failure_handoff.py\n/vendor/gh_identity.py\n",
+        }
+        assert receipt["env"] == {
+            "PYTHONPATH": "shared-collector/vendor", "RECEIPT_DIR": "reports",
+            "PRODUCER_JOB_ID": "${{ job.check_run_id }}",
+        }
+        assert receipt["run"] == "python -S shared-collector/scripts/ci_failure_handoff.py producer-receipt"
+        assert raw["if"] == "always()" and raw["with"]["if-no-files-found"] == "error"
+        assert raw["with"]["path"].splitlines().count(receipt_path) == 1
 
 
 def _assert_sentinel_gate(job):
