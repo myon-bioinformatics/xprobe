@@ -135,3 +135,17 @@ def test_names_table_from_queryu_is_preferred(tmp_path, capsys):
     (tmp_path / "r" / "a.md").write_text("\U0001F5FA\n", encoding="utf-8")
     assert xprobe.main(["--emoji", "--root", str(tmp_path / "r"), "--brief", "--emoji-names", str(table)]) == 0
     assert "\tworld map" in capsys.readouterr().out
+
+
+def test_names_table_reads_queryu_toon_through_the_pinned_ironmate_reader(tmp_path, capsys):
+    """QueRyu's 📜 emoji_names.toon goes through vendor/json_structure.py's parse_toon (no stdlib TOON)."""
+    table = tmp_path / "emoji_names.toon"
+    table.write_text("schema: queryu.emoji-names/1\nsources[0]:\nnames:\n"
+                     '  "\U0001F469\u200d\U0001F4BB": woman technologist\n  "\U0001F5FA\ufe0f": world map\n', encoding="utf-8")
+    assert xprobe.load_emoji_names(table) == {"\U0001F469\u200d\U0001F4BB": "woman technologist", "\U0001F5FA": "world map"}
+    assert xprobe.main(["--emoji-explain", "\U0001F5FA", "--emoji-names", str(table)]) == 0
+    assert capsys.readouterr().out == "\U0001F5FA\tU+1F5FA\tworld map\n"
+    broken = tmp_path / "broken.toon"
+    broken.write_text("names:\n  \"\U0001F5FA\": [1]\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        xprobe.load_emoji_names(broken)

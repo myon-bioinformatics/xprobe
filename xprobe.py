@@ -3677,9 +3677,24 @@ def emoji_identity(sequence):
     return sequence.replace("\ufe0f", "")
 
 
+def _toon_provider():
+    """Ironmate's pinned json_structure beside this file (vendor/ here, or a sibling when xprobe is vendored)."""
+    from runpy import run_path
+
+    here = Path(__file__).resolve().parent
+    source = next((p for p in (here / "vendor/json_structure.py", here / "json_structure.py") if p.is_file()), None)
+    if source is None:
+        raise RuntimeError("📜 TOON needs Ironmate's pinned json_structure.py (and toon_format) beside xprobe")
+    return run_path(str(source))
+
+
 def load_emoji_names(path):
-    """identity -> name from a QueRyu ``emoji_names.json`` (``queryu.emoji-names/1``) or a plain JSON object."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    """identity -> name from QueRyu's 📜 ``emoji_names.toon`` (``queryu.emoji-names/1``) or a plain object.
+
+    ``.toon`` is read by Ironmate's ``parse_toon`` vendored beside xprobe; any other file is stdlib JSON.
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    data = _toon_provider()["parse_toon"](text) if Path(path).suffix == ".toon" else json.loads(text)
     names = data.get("names") if isinstance(data, dict) and data.get("schema") == "queryu.emoji-names/1" else data
     if not isinstance(names, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in names.items()):
         raise ValueError(f"{path}: expected queryu.emoji-names/1 or an object of emoji -> name")
@@ -3698,7 +3713,7 @@ def emoji_name(sequence, names=None):
     Flags become ``FLAG JP``, keycaps ``KEYCAP #``, subdivision flags ``FLAG gbsct``.
     unicodedata only names single code points (its version is ``unicodedata.unidata_version``),
     so a ZWJ sequence such as woman technologist reads ``WOMAN + PERSONAL COMPUTER``.
-    ``names`` (identity -> name, e.g. ``load_emoji_names("emoji_names.json")`` from QueRyu)
+    ``names`` (identity -> name, e.g. ``load_emoji_names("emoji_names.toon")`` from QueRyu)
     is tried first, with skin-tone/hair variants named from their base (CLDR pattern).
     """
     if names:
@@ -4279,7 +4294,7 @@ def main(argv=None):
     modes.add_argument("--emoji", action="store_true", help="Emoji used under --root: counts, spellings, files")
     modes.add_argument("--emoji-find", metavar="WORDS", help="Emoji whose Unicode name has these words (e.g. 'house', 'flag jp')")
     modes.add_argument("--emoji-explain", metavar="TEXT", help="Split TEXT into emoji sequences with names and code points")
-    parser.add_argument("--emoji-names", metavar="FILE", help="Names table for --emoji/--emoji-explain (QueRyu emoji_names.json)")
+    parser.add_argument("--emoji-names", metavar="FILE", help="Names table for --emoji/--emoji-explain (QueRyu 📜 emoji_names.toon)")
     modes.add_argument("--mojibake", action="store_true", help="Scan --root for Japanese mojibake findings; 1 if any")
     modes.add_argument("--read-text", dest="read_text_file", metavar="FILE",
                        help="Auto-decode FILE ('-' = stdin), repair known mojibake, and print readable UTF-8")
