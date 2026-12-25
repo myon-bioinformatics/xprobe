@@ -1,15 +1,14 @@
-"""Repository-local bootstrap for the locked cli_args provider (tests and CI only)."""
-import runpy, sys
+"""Repository-local helpers for tests and CI: locked providers through xprobe's own cli_args loader."""
 from pathlib import Path
+
+import xprobe
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_vendored(name, relpath):
     """relpath under the repository as name, through the locked cli_args (which loads and checks itself)."""
-    source = ROOT / "vendor/cli_args.py"
-    load = getattr(sys.modules.get("xprobe_cli_args"), "load_vendored", None) or runpy.run_path(str(source))["load_vendored"]
-    return load("xprobe_cli_args", source).load_vendored(name, ROOT / relpath)
+    return xprobe._cli_args_module().load_vendored(name, ROOT / relpath)
 
 def xml_root(data, **limits):
     """Real locked Ironmate parser for JUnit integration tests."""

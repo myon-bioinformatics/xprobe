@@ -779,9 +779,14 @@ Node 24 require runner 2.327.1 or newer (GitHub-hosted runners are used).
 
 ## Focused test discovery
 
-See [standard-library discovery commands](docs/unittest-discovery.md) for
-validated `python -S -m unittest discover` recipes, filename/name filtering,
-and the boundary with the full pytest suite.
+Standard library only (`-S`, Python 3.12+), from the repository root; `-k` narrows to a test or class name:
+
+```sh
+python -S -m unittest discover -s tests -p test_portable_output.py -v
+python -S -m unittest discover -s tests -p test_portable_output.py -v -k test_default_pattern
+```
+
+Flag meanings, "zero tests is not a pass" and the boundary with the full pytest suite: the parent's [standard-library discovery commands](https://github.com/myon-bioinformatics/myon-bioinformatics/blob/main/docs/unittest-discovery.md).
 
 
 ## uv: install the single-file command
