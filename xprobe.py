@@ -665,6 +665,66 @@ def _limit(value, name):
         raise ValueError(name + " must be a positive integer")
 
 
+_SCAN_SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".tox"}
+
+
+def _scan_roots(roots, **limits):
+    """One root or several as a list, after checking each positive-integer limit."""
+    roots = [roots] if isinstance(roots, (str, os.PathLike)) else list(roots)
+    for label, value in limits.items():
+        _limit(value, label)
+    return roots
+
+
+def _scan_files(roots, tally, *, max_files, max_bytes, decode):
+    """Yield ``(label, decode(bytes))`` per file under ``roots`` (vendored/build trees skipped).
+
+    ``tally`` counts ``files``, ``skipped`` (unreadable, over ``max_bytes`` or refused by
+    ``decode`` with ValueError) and sets ``truncated`` once ``max_files`` files were read.
+    """
+    for root in roots:
+        base = Path(root)
+        paths = [base] if base.is_file() else sorted(
+            p for p in base.rglob("*") if p.is_file()
+            and not any(part in _SCAN_SKIP for part in p.relative_to(base).parts))
+        for path in paths:
+            if tally["files"] == max_files:
+                tally["truncated"] = True
+                break
+            label = path.name if base.is_file() else path.relative_to(base).as_posix()
+            if len(roots) > 1:
+                label = os.fspath(root).rstrip("/") + "/" + label
+            try:
+                with path.open("rb") as stream:
+                    data = stream.read(max_bytes + 1)  # never load more than the cap
+                if len(data) > max_bytes:
+                    raise ValueError
+                value = decode(data)
+            except (OSError, ValueError):
+                tally["skipped"] += 1
+                continue
+            tally["files"] += 1
+            yield label, value
+
+
+def _utf8_text(data):
+    """UTF-8 text, refusing NUL in the first 4 KiB (binary) like every scanner here."""
+    if b"\0" in data[:4096]:
+        raise ValueError
+    return data.decode("utf-8")
+
+
+def _add_finding(report, row, label, number, max_findings):
+    """Count ``row`` by kind; keep it with path/line/column until ``max_findings`` (then truncate)."""
+    report["counts"][row["kind"]] = report["counts"].get(row["kind"], 0) + 1
+    if len(report["findings"]) == max_findings:
+        report["truncated"] = True
+        return
+    row = {"path": label, "line": number, "column": row.pop("start") + 1, **row}
+    row.pop("end")
+    report["findings"].append(row)
+
+
 # Named regexes gathered from sibling repositories (Err-o-RoadRunner triage /
 # junit_redact, gh_identity, browser-test-kit). Line-local: ^ and $ are a line.
 _PRESETS = {
@@ -1070,46 +1130,16 @@ def readable_text(data):
 
 def mojibake_scan(roots=(".",), *, max_files=5000, max_bytes=1_000_000, max_findings=1000):
     """Auto-decode text files, then report mojibake with decoding diagnostics."""
-    if isinstance(roots, (str, os.PathLike)):
-        roots = [roots]
-    roots = list(roots)
-    for value, label in ((max_files, "max_files"), (max_bytes, "max_bytes"), (max_findings, "max_findings")):
-        _limit(value, label)
-    findings, counts, scanned, skipped, truncated = [], {}, 0, 0, False
-    decodings = []
-    for root in roots:
-        base = Path(root)
-        paths = [base] if base.is_file() else sorted(p for p in base.rglob("*") if p.is_file() and not any(part in _EMOJI_SKIP for part in p.relative_to(base).parts))
-        for path in paths:
-            if scanned == max_files:
-                truncated = True
-                break
-            label = path.name if base.is_file() else path.relative_to(base).as_posix()
-            if len(roots) > 1:
-                label = os.fspath(root).rstrip("/") + "/" + label
-            try:
-                with path.open("rb") as stream:
-                    data = stream.read(max_bytes + 1)
-                if len(data) > max_bytes:
-                    raise ValueError
-                decoding = decode_text(data)
-                text = decoding.pop("text")
-            except (OSError, ValueError):
-                skipped += 1
-                continue
-            scanned += 1
-            decodings.append({"path": label, **decoding})
-            for number, line in enumerate(text.split("\n"), 1):
-                for row in mojibake_text(line):
-                    counts[row["kind"]] = counts.get(row["kind"], 0) + 1
-                    if len(findings) == max_findings:
-                        truncated = True
-                        continue
-                    row = {"path": label, "line": number, "column": row.pop("start") + 1, **row}
-                    row.pop("end")
-                    findings.append(row)
-    return {"schema": "xprobe.mojibake.v1", "files": scanned, "skipped": skipped,
-            "truncated": truncated, "counts": counts, "findings": findings, "decodings": decodings}
+    roots = _scan_roots(roots, max_files=max_files, max_bytes=max_bytes, max_findings=max_findings)
+    report = {"schema": "xprobe.mojibake.v1", "files": 0, "skipped": 0, "truncated": False,
+              "counts": {}, "findings": [], "decodings": []}
+    for label, decoding in _scan_files(roots, report, max_files=max_files, max_bytes=max_bytes, decode=decode_text):
+        text = decoding.pop("text")
+        report["decodings"].append({"path": label, **decoding})
+        for number, line in enumerate(text.split("\n"), 1):
+            for row in mojibake_text(line):
+                _add_finding(report, row, label, number, max_findings)
+    return report
 
 
 def _combining(char):
@@ -3042,18 +3072,21 @@ def corpus_to_json(cases, *, jsonl=False):
                       allow_nan=False) + '\n'
 
 
+def _unique_object(pairs):
+    """``object_pairs_hook`` refusing a repeated key."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate JSON key: ' + key)
+        result[key] = value
+    return result
+
+
 def corpus_from_json(text, *, jsonl=False):
     """Load and validate a recorded corpus without executing anything."""
     def invalid_constant(value):
         raise ValueError('non-finite JSON constant: ' + value)
-    def unique_object(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError('duplicate JSON key: ' + key)
-            result[key] = value
-        return result
-    options = {'parse_constant': invalid_constant, 'object_pairs_hook': unique_object}
+    options = {'parse_constant': invalid_constant, 'object_pairs_hook': _unique_object}
     rows = ([json.loads(line, **options) for line in text.splitlines() if line.strip()]
             if jsonl else json.loads(text, **options))
     if not isinstance(rows, list):
@@ -3073,14 +3106,7 @@ def pytest_receipt(cases, *, expected_context=None):
     for unmeasured identity. Never infer environment SHA.
     """
     if isinstance(cases, str):
-        def unique_object(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError('duplicate JSON key: ' + key)
-                result[key] = value
-            return result
-        original = [json.loads(line, object_pairs_hook=unique_object)
+        original = [json.loads(line, object_pairs_hook=_unique_object)
                     for line in cases.splitlines() if line.strip()]
     else:
         original = list(cases)
@@ -3787,9 +3813,6 @@ def emoji_find(query, *, limit=20):
     return rows[:limit]
 
 
-_EMOJI_SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".tox"}
-
-
 def emoji_inventory(roots=(".",), *, max_files=5000, max_bytes=1_000_000, max_examples=3, names=None):
     """Which emoji appear where: counts per identity across one or more roots.
 
@@ -3798,48 +3821,24 @@ def emoji_inventory(roots=(".",), *, max_files=5000, max_bytes=1_000_000, max_ex
     ``name`` and the first ``max_examples`` ``path:line``. UTF-8 text files only;
     binary or undecodable files are skipped and counted.
     """
-    if isinstance(roots, (str, os.PathLike)):
-        roots = [roots]
-    for value, label in ((max_files, "max_files"), (max_bytes, "max_bytes"), (max_examples, "max_examples")):
-        _limit(value, label)
-    stats, scanned, skipped, truncated = {}, 0, 0, False
-    for root in roots:
-        base = Path(root)
-        paths = [base] if base.is_file() else sorted(
-            p for p in base.rglob("*") if p.is_file()
-            and not any(part in _EMOJI_SKIP for part in p.relative_to(base).parts))
-        for path in paths:
-            if scanned == max_files:
-                truncated = True
-                break
-            label = (path.name if base.is_file() else path.relative_to(base).as_posix())
-            if len(roots) > 1:
-                label = os.fspath(root).rstrip("/") + "/" + label
-            try:
-                with path.open("rb") as stream:
-                    data = stream.read(max_bytes + 1)  # never load more than the cap
-                if len(data) > max_bytes or b"\0" in data[:4096]:
-                    raise ValueError
-                text = data.decode("utf-8")
-            except (OSError, ValueError):
-                skipped += 1
-                continue
-            scanned += 1
-            for number, line in enumerate(text.splitlines(), 1):
-                for row in emoji_sequences(line, names):
-                    entry = stats.setdefault(row["identity"], {"identity": row["identity"], "count": 0,
-                                                              "files": set(), "forms": {}, "name": row["name"],
-                                                              "kind": row["kind"], "examples": []})
-                    entry["count"] += 1
-                    entry["files"].add(label)
-                    entry["forms"][row["emoji"]] = entry["forms"].get(row["emoji"], 0) + 1
-                    if len(entry["examples"]) < max_examples:
-                        entry["examples"].append(f"{label}:{number}")
+    roots = _scan_roots(roots, max_files=max_files, max_bytes=max_bytes, max_examples=max_examples)
+    stats, tally = {}, {"files": 0, "skipped": 0, "truncated": False}
+    for label, text in _scan_files(roots, tally, max_files=max_files, max_bytes=max_bytes, decode=_utf8_text):
+        for number, line in enumerate(text.splitlines(), 1):
+            for row in emoji_sequences(line, names):
+                entry = stats.setdefault(row["identity"], {"identity": row["identity"], "count": 0,
+                                                          "files": set(), "forms": {}, "name": row["name"],
+                                                          "kind": row["kind"], "examples": []})
+                entry["count"] += 1
+                entry["files"].add(label)
+                entry["forms"][row["emoji"]] = entry["forms"].get(row["emoji"], 0) + 1
+                if len(entry["examples"]) < max_examples:
+                    entry["examples"].append(f"{label}:{number}")
     rows = sorted(stats.values(), key=lambda e: (-e["count"], e["identity"]))
     for row in rows:
         row["files"] = len(row["files"])
     return {"schema": "xprobe.emoji-inventory.v1", "unicodedata": unicodedata.unidata_version,
-            "files": scanned, "skipped": skipped, "truncated": truncated, "emoji": rows}
+            "files": tally["files"], "skipped": tally["skipped"], "truncated": tally["truncated"], "emoji": rows}
 
 
 # Hidden text: characters that change what a reader, a reviewer or a model
@@ -4114,44 +4113,14 @@ def hidden_text_scan(roots=(".",), *, kinds=None, min_severity="medium", max_fil
     (``truncated`` is then true).
     """
     rules = _hidden_rules(kinds, min_severity)
-    if isinstance(roots, (str, os.PathLike)):
-        roots = [roots]
-    for value, label in ((max_files, "max_files"), (max_bytes, "max_bytes"), (max_findings, "max_findings")):
-        _limit(value, label)
-    findings, counts, scanned, skipped, truncated = [], {}, 0, 0, False
-    for root in roots:
-        base = Path(root)
-        paths = [base] if base.is_file() else sorted(
-            p for p in base.rglob("*") if p.is_file()
-            and not any(part in _EMOJI_SKIP for part in p.relative_to(base).parts))
-        for path in paths:
-            if scanned == max_files:
-                truncated = True
-                break
-            label = path.name if base.is_file() else path.relative_to(base).as_posix()
-            if len(roots) > 1:
-                label = os.fspath(root).rstrip("/") + "/" + label
-            try:
-                with path.open("rb") as stream:
-                    data = stream.read(max_bytes + 1)
-                if len(data) > max_bytes or b"\0" in data[:4096]:
-                    raise ValueError
-                text = data.decode("utf-8")
-            except (OSError, ValueError):
-                skipped += 1
-                continue
-            scanned += 1
-            for number, line in enumerate(text.split("\n"), 1):
-                for row in _hidden(line, rules, bom=number == 1, end="line", min_severity=min_severity):
-                    counts[row["kind"]] = counts.get(row["kind"], 0) + 1
-                    if len(findings) == max_findings:
-                        truncated = True
-                        continue
-                    row = {"path": label, "line": number, "column": row.pop("start") + 1, **row}
-                    row.pop("end")
-                    findings.append(row)
-    return {"schema": "xprobe.hidden-text.v1", "min_severity": min_severity, "files": scanned,
-            "skipped": skipped, "truncated": truncated, "counts": counts, "findings": findings}
+    roots = _scan_roots(roots, max_files=max_files, max_bytes=max_bytes, max_findings=max_findings)
+    report = {"schema": "xprobe.hidden-text.v1", "min_severity": min_severity, "files": 0,
+              "skipped": 0, "truncated": False, "counts": {}, "findings": []}
+    for label, text in _scan_files(roots, report, max_files=max_files, max_bytes=max_bytes, decode=_utf8_text):
+        for number, line in enumerate(text.split("\n"), 1):
+            for row in _hidden(line, rules, bom=number == 1, end="line", min_severity=min_severity):
+                _add_finding(report, row, label, number, max_findings)
+    return report
 
 
 def _read_junit_root(path, *, max_bytes, xml_source=None):
