@@ -3684,7 +3684,7 @@ def _toon_provider():
     here = Path(__file__).resolve().parent
     source = next((p for p in (here / "vendor/json_structure.py", here / "json_structure.py") if p.is_file()), None)
     if source is None:
-        raise RuntimeError("📜 TOON needs Ironmate's pinned json_structure.py (and toon_format) beside xprobe")
+        raise RuntimeError("TOON needs Ironmate's pinned json_structure.py (and toon_format) beside xprobe")
     return run_path(str(source))
 
 
@@ -4294,7 +4294,7 @@ def main(argv=None):
     modes.add_argument("--emoji", action="store_true", help="Emoji used under --root: counts, spellings, files")
     modes.add_argument("--emoji-find", metavar="WORDS", help="Emoji whose Unicode name has these words (e.g. 'house', 'flag jp')")
     modes.add_argument("--emoji-explain", metavar="TEXT", help="Split TEXT into emoji sequences with names and code points")
-    parser.add_argument("--emoji-names", metavar="FILE", help="Names table for --emoji/--emoji-explain (QueRyu 📜 emoji_names.toon)")
+    parser.add_argument("--emoji-names", metavar="FILE", help="Names table for --emoji/--emoji-explain (QueRyu emoji_names.toon)")
     modes.add_argument("--mojibake", action="store_true", help="Scan --root for Japanese mojibake findings; 1 if any")
     modes.add_argument("--read-text", dest="read_text_file", metavar="FILE",
                        help="Auto-decode FILE ('-' = stdin), repair known mojibake, and print readable UTF-8")
