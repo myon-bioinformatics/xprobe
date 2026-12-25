@@ -318,8 +318,9 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
     assert not fixture["name"].startswith("test-report-")
     assert fixture["path"] == "reports/controlled-failure/"
 
-    # A missing receipt must leave raw reports available. Each producer (including the
-    # daily macOS matrix entry) uses the same canonical writer in its own job.
+    # A missing identity leaves its receipt unknown; a checkout/writer failure must fail closed.
+    # Raw JUnit is still uploaded, and each producer (including the daily macOS matrix entry)
+    # uses the same canonical writer in its own job.
     for job, upload_name in ((parity, "Preserve relocation acceptance JUnit"),
                              (jobs["test"], "Preserve test report (including failed tests)")):
         steps = job["steps"]
@@ -327,8 +328,8 @@ def test_shared_failure_handoff_reuses_actual_test_report_matrix():
         fetch, receipt, raw = (named["Checkout parent receipt writer"], named["Record producer receipt"],
                                named[upload_name])
         assert steps.index(fetch) < steps.index(receipt) < steps.index(raw)
-        for step in (fetch, receipt):
-            assert step["if"] == "always()" and step["continue-on-error"] is True
+        for step in (fetch, receipt, raw):
+            assert step["if"] == "always()" and "continue-on-error" not in step
         assert fetch["uses"].startswith("actions/checkout@")
         assert fetch["with"] == {
             "repository": fleet.PARENT, "ref": PARENT_WORKFLOW_PIN, "path": "shared-collector",
