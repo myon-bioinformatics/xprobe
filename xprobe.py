@@ -1365,6 +1365,27 @@ def search_text(text, pattern=None, *, regex=False, ignore_case=False,
     return result
 
 
+def _walk_files(root, directory_root, include_hidden, exclude_dirs, errors):
+    """``root`` itself, or every file under it in sorted order without following symlinks.
+
+    Hidden entries only with ``include_hidden``; directories matching ``exclude_dirs``
+    by name or root-relative path are pruned; walk errors are appended to ``errors``.
+    """
+    if not directory_root:
+        yield root
+        return
+    def onerror(error):
+        errors.append({"path": str(error.filename), "reason": type(error).__name__})
+    for directory, dirs, files in os.walk(root, followlinks=False, onerror=onerror):
+        dirs[:] = sorted(d for d in dirs if (include_hidden or not d.startswith("."))
+                         and not (Path(directory) / d).is_symlink()
+                         and not any(fnmatch.fnmatchcase(d, g) or fnmatch.fnmatchcase(
+                             (Path(directory) / d).relative_to(root).as_posix(), g) for g in exclude_dirs))
+        for name in sorted(files):
+            if include_hidden or not name.startswith("."):
+                yield Path(directory) / name
+
+
 def search_files(root, pattern=None, *, regex=False, ignore_case=False,
                  include_hidden=False, max_bytes=1_000_000,
                  max_matches=1000, encoding=None, include=("*",),
@@ -1401,26 +1422,7 @@ def search_files(root, pattern=None, *, regex=False, ignore_case=False,
     def label(path):
         return path.relative_to(root).as_posix() if root.is_dir() else path.name
 
-    def candidates():
-        if stat.S_ISREG(mode):
-            yield root
-            return
-        def walk_error(error):
-            report["errors"].append({"path": str(error.filename),
-                                     "reason": type(error).__name__})
-        for directory, dirs, files in os.walk(root, followlinks=False,
-                                              onerror=walk_error):
-            dirs[:] = sorted(d for d in dirs if
-                             (include_hidden or not d.startswith(".")) and
-                             not (Path(directory) / d).is_symlink() and
-                             not any(fnmatch.fnmatchcase(d, g) or
-                                     fnmatch.fnmatchcase((Path(directory) / d).relative_to(root).as_posix(), g)
-                                     for g in exclude_dirs))
-            for filename in sorted(files):
-                if include_hidden or not filename.startswith("."):
-                    yield Path(directory) / filename
-
-    for path in candidates():
+    for path in _walk_files(root, stat.S_ISDIR(mode), include_hidden, exclude_dirs, report["errors"]):
         name = label(path)
         if not any(fnmatch.fnmatchcase(name, g) or fnmatch.fnmatchcase(path.name, g)
                    for g in include):
@@ -2573,22 +2575,7 @@ def discover_files(root=".", *, include=("*",), exclude_dirs=_DEFAULT_EXCLUDE,
     directory_root = stat.S_ISDIR(mode)
     report = {"path": str(root), "files": [], "skipped": [], "errors": [], "truncated": False}
 
-    def candidates():
-        if not directory_root:
-            yield root
-            return
-        def onerror(error):
-            report["errors"].append({"path": str(error.filename), "reason": type(error).__name__})
-        for directory, dirs, files in os.walk(root, followlinks=False, onerror=onerror):
-            dirs[:] = sorted(d for d in dirs if (include_hidden or not d.startswith("."))
-                             and not (Path(directory) / d).is_symlink()
-                             and not any(fnmatch.fnmatchcase(d, g) or fnmatch.fnmatchcase(
-                                 (Path(directory) / d).relative_to(root).as_posix(), g) for g in exclude_dirs))
-            for name in sorted(files):
-                if include_hidden or not name.startswith("."):
-                    yield Path(directory) / name
-
-    for path in candidates():
+    for path in _walk_files(root, directory_root, include_hidden, exclude_dirs, report["errors"]):
         label = path.relative_to(root).as_posix() if directory_root else path.name
         if not any(fnmatch.fnmatchcase(label, g) or fnmatch.fnmatchcase(path.name, g) for g in include):
             continue
