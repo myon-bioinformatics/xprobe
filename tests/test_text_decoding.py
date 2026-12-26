@@ -1,5 +1,5 @@
 """Reading legacy text: decode_text / readable_text, and mojibake detection, restoration, scan and CLI."""
-import json, sys
+import json
 from pathlib import Path
 
 import pytest

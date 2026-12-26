@@ -1,5 +1,5 @@
 """explain_outcome: conditions that separate an outcome, counterexamples, CLI."""
-import io, json, sys
+import io, json
 from pathlib import Path
 
 import pytest
