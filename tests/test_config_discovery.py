@@ -1,4 +1,4 @@
-"""Configuration discovery (inspect_text / scan_config / inspect_environment), the regression corpus and JUnit import (0.2)."""
+"""Raw search filters, the regression corpus and JUnit import (0.2). Configuration discovery moved to nvd_nist_known_vulns."""
 import json, random, sys
 from pathlib import Path
 
@@ -19,79 +19,25 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'xprobe.py'
 
 
-@pytest.mark.parametrize('text,category,key', [
-    ('Authorization: Bearer sentinel-secret', 'header', 'Authorization'),
-    ('API_TOKEN=sentinel-secret', 'secret_like', 'API_TOKEN'),
-    ('"password": "sentinel-secret"', 'secret_like', 'password'),
-    ('DOCKER_HOST=tcp://host:2375', 'configuration', 'DOCKER_HOST'),
-    ('goma_dir=/tools/goma', 'configuration', 'goma_dir'),
-    ('url=https://user:sentinel-secret@host/a?token=sentinel-secret', 'url', 'https://'),
-    ('Cookie: sid=sentinel-secret', 'header', 'Cookie'),
-])
-def test_builtin_discovery_never_echoes_values(text, category, key):
-    report = xprobe.inspect_text(text)
-    assert any(row['category'] == category and row['key'] == key for row in report['findings'])
-    assert 'sentinel-secret' not in json.dumps(report)
-    assert all(row['value'] == '<redacted>' for row in report['findings'])
-    assert not any('text' in row or 'match' in row for row in report['findings'])
-
-
-def test_coordinates_unrecognized_and_exact_limit():
-    text = 'ordinary words\r\nport=8080\nHOST=localhost'
-    assert [row['line'] for row in xprobe.inspect_text(text)['findings']] == [2, 3]
-    assert not xprobe.inspect_text(text, max_findings=2)['truncated']
-    assert xprobe.inspect_text(text, max_findings=1)['truncated']
-    assert xprobe.inspect_text('a=1')['findings'] == []
-    with pytest.raises(TypeError):
-        xprobe.inspect_text(b'raw')
-    with pytest.raises(ValueError):
-        xprobe.inspect_text(text, max_findings=0)
-
-
-def test_environment_explicit_and_redacted(monkeypatch):
-    monkeypatch.setenv('UNRELATED_SENTINEL', 'do-not-read')
-    rows = xprobe.inspect_environment({'PORT': '8080', 'TOKEN': 'secret', 'EMPTY': '', 'ordinary': 'x'})
-    assert [r['key'] for r in rows] == ['EMPTY', 'PORT', 'TOKEN']
-    assert rows[0]['present'] is False
-    assert 'secret' not in json.dumps([r['value'] for r in rows])
-    assert 'UNRELATED_SENTINEL' not in json.dumps(rows)
-    with pytest.raises(TypeError):
-        xprobe.inspect_environment({'PORT': 1})
-
-
-def test_config_pipeline_filters_hidden_bounds_and_errors(tmp_path):
-    (tmp_path / '.env').write_text('TOKEN=sentinel-secret\nPORT=8080', encoding='utf-8')
-    (tmp_path / 'z.yaml').write_text('url: https://user:sentinel-secret@host', encoding='utf-8')
-    (tmp_path / 'binary.env').write_bytes(b'TOKEN=x\0')
-    (tmp_path / 'node_modules').mkdir()
-    (tmp_path / 'node_modules' / 'bad.env').write_text('TOKEN=excluded', encoding='utf-8')
-    report = xprobe.scan_config(tmp_path)
-    assert {r['source'] for r in report['findings']} == {'.env', 'z.yaml'}
-    assert report['skipped'] == [{'path': 'binary.env', 'reason': 'binary'}]
-    assert not report['errors']
-    assert 'sentinel-secret' not in json.dumps(report)
-    assert not report['truncated']
-    assert xprobe.scan_config(tmp_path, max_findings=1)['truncated']
-    yaml = xprobe.scan_config(tmp_path, include=('*.yaml',))
-    assert {r['source'] for r in yaml['findings']} == {'z.yaml'}
-    assert not yaml['skipped']
-
-
 def test_glob_validation_and_raw_search_filters(tmp_path):
     (tmp_path / 'a.py').write_text('hit', encoding='utf-8')
     (tmp_path / 'b.md').write_text('hit', encoding='utf-8')
     assert [r['path'] for r in xprobe.search_files(tmp_path, 'hit', include=('*.py',))['matches']] == ['a.py']
     for include in ('*.py', [1], ['']):
         with pytest.raises((TypeError, ValueError)):
-            xprobe.scan_config(tmp_path, include=include)
+            xprobe.search_files(tmp_path, 'hit', include=include)
 
 
-def test_discovery_cli_and_corpus_cli(tmp_path):
+def test_retired_discovery_cli_and_corpus_cli(tmp_path):
     (tmp_path / '.env').write_text('PASSWORD=sentinel-secret', encoding='utf-8')
-    proc = run_cli(CLI, '--scan-config', '--root', tmp_path, timeout=20)
-    assert proc.returncode == 0, proc.stderr
-    assert 'sentinel-secret' not in proc.stdout + proc.stderr
-    assert json.loads(proc.stdout)['findings'][0]['key'] == 'PASSWORD'
+    # 🚚 No default mode and no retired spellings: the owner is nvd_nist_known_vulns.
+    for argv in (('--root', tmp_path), ('--scan-config', '--root', tmp_path), ('--env-report',)):
+        proc = run_cli(CLI, *argv, timeout=20)
+        assert proc.returncode == 2 and proc.stdout == ''
+        assert 'sentinel-secret' not in proc.stderr
+    assert 'nvd_nist_known_vulns' in run_cli(CLI, '--root', tmp_path, timeout=20).stderr
+    for name in ('inspect_text', 'scan_config', 'inspect_environment'):
+        assert not hasattr(xprobe, name) and name not in xprobe.__all__
     corpus = run_cli(CLI, '--corpus', '--count', '3', '--seed', '7', '--format', 'jsonl', timeout=20)
     assert corpus.returncode == 0
     assert len(xprobe.corpus_from_json(corpus.stdout, jsonl=True)) == 3
@@ -172,32 +118,17 @@ def test_junit_failure_import_omits_logs_parameter_values_and_entities():
             xprobe.cases_from_junit(raw)
 
 
-def test_discovery_candidate_limit_and_case_key_validation(tmp_path):
-    (tmp_path / 'many.env').write_text('a=1\na=2\na=3\nTOKEN=hidden', encoding='utf-8')
-    report = xprobe.scan_config(tmp_path, max_findings=1)
-    assert report['truncated'] and report['truncation_reason'] == 'candidate_limit'
-    assert report['findings'] == []  # Incomplete is explicitly reported.
+def test_case_key_validation():
     case = xprobe.known_bad_cases()[0]
     with pytest.raises(ValueError):
         xprobe.merge_cases([{**case, 1: 'bad key'}])
-
-
-def test_discovery_read_errors_do_not_emit_source_lines(monkeypatch, tmp_path):
-    (tmp_path / 'config.env').write_text('TOKEN=sentinel-secret', encoding='utf-8')
-    def denied(*args, **kwargs):
-        raise PermissionError('sentinel-secret')
-    monkeypatch.setattr(Path, 'open', denied)
-    result = xprobe.scan_config(tmp_path)
-    assert result['errors'] == [{'path': 'config.env', 'reason': 'PermissionError'}]
-    assert 'sentinel-secret' not in json.dumps(result)
-    assert result['findings'] == []
 
 
 def test_new_apis_standalone_vendor(tmp_path):
     import shutil
     shutil.copy(ROOT / 'xprobe.py', tmp_path / 'standalone.py')
     proc = run_command(Command((sys.executable, '-B', '-c',
-        "import standalone as p; assert p.inspect_text('PORT=80')['findings']; "
+        "import standalone as p; "
         "assert p.corpus_from_json(p.corpus_to_json(p.known_bad_cases())); "
         "from xml.etree.ElementTree import Element; assert p.cases_from_junit(Element('testsuite'))['cases'] == []")),
         cwd=tmp_path, timeout=20)
