@@ -329,15 +329,14 @@ uv run pytest --cov=xprobe --cov-branch --cov-report=term-missing --cov-fail-und
 
 Tests cover literal/regex/Unicode/CRLF coordinates, byte/match boundaries, hidden/binary/encoding behavior, read errors, symlinks, explicit probe expectations, malformed cases, CLI exit codes and copy-one-file import from another directory. CI runs pytest on Python 3.15 on Linux, Windows and macOS. Linux always runs the full suite with the 90% branch coverage threshold. Windows and macOS run the affected tests when the pull request changes only recognized test files. Code changes, shared fixtures, unknown or missing files and unreliable diffs run the full suite on all three operating systems.
 
-## Configuration discovery and regression corpus (0.2)
+## Regression corpus (0.2)
 
-The original xgrep/xfail goal goes beyond ad-hoc grep: locate configuration clues using built-in vocabulary, then retain explained failures for repeatable tests and AI troubleshooting. The single artifact now provides:
+The original xgrep/xfail goal goes beyond ad-hoc grep: retain explained failures for repeatable tests and AI troubleshooting. The single artifact now provides:
 
+
+🚚 Redacted configuration and environment discovery (`inspect_text`, `scan_config`, `inspect_environment`, formerly `--scan-config` / `--env-report` and the default mode) moved to [nvd_nist_known_vulns](https://github.com/myon-bioinformatics/nvd_nist_known_vulns) (received there in 170451c); it takes `xprobe.search_files` as its search capability. xprobe keeps no copy or alias.
 | API | Behavior |
 | --- | --- |
-| `inspect_text(text)` | Built-in header words, secret-like key phrases, config terms and URL schemes; source/line/column and key classification only. |
-| `scan_config(root, ...)` | Include globs, excluded directory names/relative paths, hidden .env support, byte/finding bounds and explicit errors/skips/incompleteness. |
-| `inspect_environment(mapping)` | Recognized variable names and empty/present status, with all values omitted. Caller explicitly supplies the mapping. |
 | `known_bad_cases(category=None)` | Stable, explained regressions for Git SHA, NUL, Markdown, paths, URLs, SQL and JSON. |
 | `generate_cases(seed=0, count=20, category=None)` | Seeded sampling of that corpus with unique IDs and origin IDs; does not alter global RNG state. |
 | `case_factor_matrix()` | Built-in cases and boundaries described by schema-v1 integer bitsets, plus uncovered text/number factor pairs. |
@@ -349,7 +348,6 @@ The original xgrep/xfail goal goes beyond ad-hoc grep: locate configuration clue
 ```python
 import xprobe
 
-report = xprobe.scan_config(".")
 fixtures = xprobe.merge_cases(xprobe.known_bad_cases(), [{
     "id": "my-regression-1", "category": "regression", "value": "original input",
     "reason": "Describe the observed failure and the regression being prevented",
@@ -359,8 +357,6 @@ assert xprobe.corpus_from_json(encoded, jsonl=True) == fixtures
 ```
 
 ```sh
-python xprobe.py --scan-config --root . --include '*.yaml'
-python xprobe.py --env-report
 python xprobe.py --corpus --category git --seed 7 --count 20 --format jsonl
 uv run pytest --junitxml=pytest-results.xml
 python xprobe.py --junit pytest-results.xml
@@ -408,9 +404,8 @@ Python alone is sufficient, including `python -S /path/to/xprobe.py`.
 No pip, virtual environment, pytest or JUnit setup is required. The current
 working directory is the default scope.
 
-The main is only an entry/formatting layer: default calls existing
-`scan_config(".")`, --search calls `search_files`, and --corpus calls
-`known_bad_cases` + `corpus_to_json`. Discovery does not repair files, run tests,
+The main is only an entry/formatting layer: --search calls `search_files` and --corpus calls
+`known_bad_cases` + `corpus_to_json`; a mode is required (there is no default). Discovery does not repair files, run tests,
 or interpret reports. Explicit reading modes below can repair a text view.
 Existing API scope, exclusions, limits and safety caveats apply.
 

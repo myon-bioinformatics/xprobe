@@ -12,26 +12,14 @@ from scripts.xprobe_support import load_vendored
 run_cli = load_vendored("xprobe_cli_args", "vendor/cli_args.py").run_cli
 
 
-def test_default_delegates_to_existing_api(monkeypatch, capsys):
-    calls = []
-    expected = {"findings": [{"key": "TOKEN", "value": "<redacted>"}],
-                "errors": [], "skipped": [], "truncated": False}
-    def scan(root, **kwargs):
-        calls.append((root, kwargs))
-        return expected
-    monkeypatch.setattr(xprobe, "scan_config", scan)
-    assert xprobe.main([]) == 0
-    assert json.loads(capsys.readouterr().out) == expected
-    assert calls == [(".", {"max_bytes": 1000000, "max_findings": 1000})]
-
-
-def test_default_without_test_environment(tmp_path, monkeypatch, capsys):
+def test_no_default_mode(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text("SECRET_TOKEN=private\n")
-    assert xprobe.main([]) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["findings"]
-    assert "private" not in json.dumps(report)
+    with pytest.raises(SystemExit) as stopped:
+        xprobe.main([])
+    assert stopped.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "private" not in captured.err and "nvd_nist_known_vulns" in captured.err
     assert not (tmp_path / "reports").exists()
 
 
@@ -50,26 +38,26 @@ def test_existing_corpus(capsys):
 
 @pytest.mark.parametrize("field", ["errors", "skipped", "truncated"])
 def test_partial(monkeypatch, capsys, field):
-    report = {"findings": [], "errors": [], "skipped": [], "truncated": False}
-    report[field] = True if field == "truncated" else ["partial"]
-    monkeypatch.setattr(xprobe, "scan_config", lambda *a, **k: report)
-    assert xprobe.main([]) == 2
+    report = {"matches": [], "errors": [], "skipped": [], "truncated": False}
+    report[field] = True if field == "truncated" else [{"path": "p", "reason": "partial"}]
+    monkeypatch.setattr(xprobe, "search_files", lambda *a, **k: report)
+    assert xprobe.main(["--search", "x"]) == 2
 
 
 def test_invalid_limit(capsys):
-    assert xprobe.main(["--max-bytes", "0"]) == 2
+    assert xprobe.main(["--search", "x", "--max-bytes", "0"]) == 2
     assert capsys.readouterr().err == "ValueError\n"
 
 
 def test_standalone_copy(tmp_path):
     script = tmp_path / "tool.py"
     script.write_bytes((Path(__file__).parents[1] / "xprobe.py").read_bytes())
-    # Inspect a fixed input: scanning the copied tool itself couples this smoke
-    # check to its source size and can legitimately hit the candidate limit.
+    # Search a fixed input: scanning the copied tool itself couples this smoke
+    # check to its source size and can legitimately hit the match limit.
     fixture = tmp_path / "config.env"
     fixture.write_text("PORT=8080\n", encoding="utf-8")
-    result = run_cli(script, "--root", fixture, python_options=("-S",), cwd=tmp_path, timeout=10)
+    result = run_cli(script, "--root", fixture, "--search", "PORT", python_options=("-S",), cwd=tmp_path, timeout=10)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
-    assert [row["key"] for row in report["findings"]] == ["PORT"]
+    assert [(row["line"], row["match"]) for row in report["matches"]] == [(1, "PORT")]
     assert not report["truncated"]

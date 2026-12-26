@@ -37,8 +37,7 @@ def test_help_documents_standalone_modes():
     proc = run(["--help"])
     assert proc.returncode == 0
     assert proc.stderr == ""
-    for flag in ("--search", "--junit", "--annotate-junit", "--scan-config",
-                 "--env-report", "--corpus", "--factor-cases", "--format"):
+    for flag in ("--search", "--junit", "--annotate-junit", "--corpus", "--factor-cases", "--format"):
         assert flag in proc.stdout
     assert "3 partial" in proc.stdout
 
@@ -220,8 +219,3 @@ def test_standalone_reports_preserve_filters_and_hide_env_values(tmp_path):
     assert len(proc.stdout.splitlines()) == 1
     assert [row["path"] for row in json.loads(proc.stdout)["matches"]] == ["note.txt"]
 
-    env = build_env({"TOKEN": "sentinel-sensitive-example"})
-    proc = run_cli(CLI, "--env-report", "--format", "text", timeout=20, env=env)
-    assert proc.returncode == 0, proc.stderr
-    assert '"key": "TOKEN"' in proc.stdout
-    assert "sentinel-sensitive-example" not in proc.stdout + proc.stderr
