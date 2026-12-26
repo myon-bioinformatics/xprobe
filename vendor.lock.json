@@ -4,7 +4,7 @@
     {
       "repository": "myon-bioinformatics/myon-bioinformatics",
       "ref": "main",
-      "commit": "ad06637fa52366d806e6ee9068b619ef782065a9",
+      "commit": "3387c52996e65bc8919a8f9015b790625b592f79",
       "source": "LICENSE",
       "destination": "vendor/myon-bioinformatics-LICENSE",
       "blob_sha": "4ec4989b801bf1a3df6184d21f79e6e7ed5931f6",
@@ -13,7 +13,7 @@
     {
       "repository": "myon-bioinformatics/myon-bioinformatics",
       "ref": "main",
-      "commit": "ad06637fa52366d806e6ee9068b619ef782065a9",
+      "commit": "3387c52996e65bc8919a8f9015b790625b592f79",
       "source": "tools/py_launch.cjs",
       "destination": "vendor/py_launch.cjs",
       "blob_sha": "28cb9335886aba665592ad249d720956e4072a28",
@@ -22,11 +22,11 @@
     {
       "repository": "myon-bioinformatics/myon-bioinformatics",
       "ref": "main",
-      "commit": "0c8a67d4be958e90ee031a7f31000ee800d74d39",
+      "commit": "3387c52996e65bc8919a8f9015b790625b592f79",
       "source": "tools/fleet_check.py",
       "destination": "vendor/fleet_check.py",
-      "blob_sha": "1c762f59195a09c08ba7bb5254df80847a510505",
-      "sha256": "bdd234362aa8e68c9fb17db5c829317232f8d051153d0a0222bcc04707469f1d"
+      "blob_sha": "3769f768a33c81e716cffa4bbae98715e9da79a6",
+      "sha256": "d05ee1c8e56b8cc1dd005e0a30a5f2a35cb8316845fec3ad7555d78ca516f676"
     },
     {
       "repository": "myon-bioinformatics/cli_args",
@@ -40,7 +40,7 @@
     {
       "repository": "myon-bioinformatics/myon-bioinformatics",
       "ref": "main",
-      "commit": "ad06637fa52366d806e6ee9068b619ef782065a9",
+      "commit": "3387c52996e65bc8919a8f9015b790625b592f79",
       "source": "tests/fixtures/lean/lean-toolchain",
       "destination": "formal/lean-toolchain",
       "blob_sha": "00f848359b1cdaf7c12cd6b7acc5b4364752e154",
@@ -49,11 +49,11 @@
     {
       "repository": "myon-bioinformatics/myon-bioinformatics",
       "ref": "main",
-      "commit": "ad06637fa52366d806e6ee9068b619ef782065a9",
+      "commit": "3387c52996e65bc8919a8f9015b790625b592f79",
       "source": "templates/agents/xprobe.md",
       "destination": "AGENTS.md",
-      "blob_sha": "4bdf0884bb6847e82ca426690f20f54051195e2d",
-      "sha256": "97ad77b7614b0e62eb909906153e3b4012763f40e75945b182f34778ef55df98"
+      "blob_sha": "d2ddd984c4c05de0bdbc0fa68a0afc2ad21d5519",
+      "sha256": "a9c484e8ade47cc36db51705e6c2876bc9a43da1e1e72c39157bf1e4063490f3"
     },
     {
       "repository": "myon-bioinformatics/Ironmate",
