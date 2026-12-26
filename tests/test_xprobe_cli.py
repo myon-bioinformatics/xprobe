@@ -2,7 +2,7 @@
 
 Collector success is not pytest success.
 """
-import json, sys
+import json
 from pathlib import Path
 
 import pytest

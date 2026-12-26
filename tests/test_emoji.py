@@ -1,5 +1,5 @@
 """Emoji sequences, names, reverse lookup and inventory; mirrored against Node's Unicode regex."""
-import json, sys, unicodedata
+import json, unicodedata
 from pathlib import Path
 
 import pytest

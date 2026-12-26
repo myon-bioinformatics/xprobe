@@ -1,5 +1,5 @@
 """Direct `python xprobe.py` use: the default config scan, --search, --corpus, exit codes and a standalone copy."""
-import json, sys
+import json
 from pathlib import Path
 
 import pytest
