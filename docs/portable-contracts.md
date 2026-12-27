@@ -34,7 +34,7 @@ dicts directly to `probe(document, targets, workers=2, timeout=10)`.
   All specifications are validated before starting a target.
 - A bounded thread pool (1–8 slots) supervises fresh direct child processes.
   Finishing/failing/timing-out cases free slots for remaining work. Ordered results
-  do not imply sequential execution. Each invocation gets its own timeout.
+  do not imply sequential execution. Each invocation gets its own timeout, in seconds (default 10).
 - Each implementation must satisfy the expected value. Agreement between two
   wrong implementations does not pass. JSON objects compare independently of key
   order; booleans and numbers stay distinct. Version 1 compares canonical JSON
