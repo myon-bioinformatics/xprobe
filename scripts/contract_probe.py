@@ -165,7 +165,7 @@ def main(argv=None):
     parser.add_argument("--target", action="append", required=True,
                         help='JSON object: {"name":"python","argv":["python","adapter.py"]}')
     parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--timeout", type=float, default=10)
+    parser.add_argument("--timeout", type=float, default=10, help="seconds per invocation (default 10)")
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--junit", type=Path, help="CI acceptance report")
     parser.add_argument("--observed-junit", type=Path, help="raw failure observations; intentionally may contain failures")
