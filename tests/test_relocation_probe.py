@@ -1053,29 +1053,53 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
     ("print(calculate())\n", "deletion_failed"),
     ("print('calculate' in globals())\n", "output_changed"),
 ])
-def test_import_deletion_observes_real_consumer(tmp_path, cli, consumer, status):
+@pytest.mark.parametrize("relative_level, import_clause", [
+    (0, "calculate"),
+    (1, "calculate"),
+    (1, "annotations as calculate"),
+    (2, "calculate"),
+    (2, "annotations as calculate"),
+])
+def test_import_deletion_observes_real_consumer(tmp_path, cli, consumer, status,
+                                                relative_level, import_clause):
     import sys
 
+    entry = "consumer.py"
     originals = {
         "canonical.py": b"def calculate(): return 42\n",
-        "consumer.py": ("from canonical import calculate\n" + consumer).encode(),
+        entry: ("from canonical import calculate\n" + consumer).encode(),
     }
+    if relative_level:
+        package = "pkg" if relative_level == 1 else "pkg/sub"
+        entry = package + "/consumer.py"
+        originals = {
+            "pkg/__init__.py": b"",
+            "pkg/__future__.py": b"def calculate(): return 42\nannotations = calculate\n",
+            entry: (f"from {'.' * relative_level}__future__ import {import_clause}\n"
+                    + consumer).encode(),
+        }
+        if relative_level == 2:
+            originals["pkg/sub/__init__.py"] = b""
     for name, data in originals.items():
-        (tmp_path / name).write_bytes(data)
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
     roots = []
 
     def observe(workspace, placements):
         roots.append(workspace)
+        args = (("-m", entry.removesuffix(".py").replace("/", "."))
+                if relative_level else (str(placements[entry]),))
         return cli.run_command_bytes(
-            cli.Command((sys.executable, "-E", "-s", "-S", "-B", str(placements["consumer.py"]))),
+            cli.Command((sys.executable, "-E", "-s", "-S", "-B", *args)),
             cwd=workspace, env=_isolated_environment(cli, workspace),
             stdin=b"", timeout=10, max_output_bytes=4096,
         ).stdout
 
     result = relocation_probe(tmp_path, {name: name for name in originals},
-                              observe=observe, python_import_deletions={"consumer.py": ["calculate"]})
+                              observe=observe, python_import_deletions={entry: ["calculate"]})
     assert result["status"] == status
-    assert result["deleted_imports"] == {"consumer.py": ["calculate"]}
+    assert result["deleted_imports"] == {entry: ["calculate"]}
     assert result["mutation_plan"]["contents_changed"] == 1
     assert result["mutation_plan"]["files_removed"] == 0
     assert result["candidate_attempted"] and len(roots) == 2
@@ -1130,6 +1154,7 @@ def test_unused_import_deletion_observes_registration_side_effect(tmp_path, cli)
     (b"import os, sys\n", "os"),
     (b"import os\nimport os.path\n", "os"),
     (b"from __future__ import annotations\n", "annotations"),
+    (b"from __future__ import annotations as renamed\n", "renamed"),
     (b"from os import *\n", "path"),
     (b"if True:\n    import os\n", "os"),
     (b"import os; value = 1\n", "os"),
