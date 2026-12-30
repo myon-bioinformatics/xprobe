@@ -1837,7 +1837,9 @@ def _python_import_calls(source, tree):
             self.comprehension(node, "setcomp", (node.elt,))
 
         def visit_DictComp(self, node):
-            self.comprehension(node, "dictcomp", (node.key, node.value))
+            # The compiler symbol table visits the value before the key.
+            # Match that order when consuming same-line anonymous scopes.
+            self.comprehension(node, "dictcomp", (node.value, node.key))
 
         def visit_GeneratorExp(self, node):
             self.comprehension(node, "genexpr", (node.elt,))
