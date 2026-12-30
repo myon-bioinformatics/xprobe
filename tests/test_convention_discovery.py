@@ -767,6 +767,24 @@ next(load("nested.py") for item in (value for value in values))
     ]
 
 
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("multiline", [False, True])
+def test_resolved_calls_match_dict_comprehension_compiler_scope_order(flip, wrapped, multiline):
+    good = '(lambda: rp.run_path("provider.py"))'
+    shadowed = '(lambda rp: rp.run_path("shadowed.py"))'
+    key, value = (shadowed, good) if flip else (good, shadowed)
+    separator = "\n" if multiline else " "
+    expression = "{" + key + ":" + separator + value + " for item in values}"
+    if wrapped:
+        expression = "(" + expression + " for outer in values)"
+    rows = xprobe.python_call_references(
+        "import runpy as rp\n" + expression, names="runpy.run_path",
+        argument_patterns=("*.py",), resolve_imports=True,
+    )
+    assert [row["matched_literals"] for row in rows] == [["provider.py"]]
+
+
 def test_resolved_calls_have_explicit_unsupported_scope_and_annotation_limits(tmp_path):
     source = 'import runpy as rp\ndef f(value: rp.run_path("annotation.py")): pass\n'
     assert xprobe.python_call_references(source, names="rp.run_path")
