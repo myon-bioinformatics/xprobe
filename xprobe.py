@@ -1690,9 +1690,16 @@ def _python_import_calls(source, tree):
 
     module = _python_scope_table(source)
     parents, imports, calls, wildcards = {module: None}, {}, [], set()
-    eager_annotations = sys.version_info < (3, 14) and not any(
-        isinstance(node, ast.ImportFrom) and node.module == "__future__"
-        and any(alias.name == "annotations" for alias in node.names) for node in tree.body)
+    eager_annotations = sys.version_info < (3, 14)
+    if eager_annotations and any(
+            isinstance(node, ast.ImportFrom) and node.module == "__future__"
+            and any(alias.name == "annotations" for alias in node.names) for node in tree.body):
+        # Relative imports of a module called __future__ are not necessarily
+        # compiler directives. Older interpreters also differ in their handling
+        # of these imports; use this interpreter's actual compiler flag.
+        import __future__
+        flags = compile(tree, "<xprobe-import-resolution>", "exec", dont_inherit=True).co_flags
+        eager_annotations = not bool(flags & __future__.annotations.compiler_flag)
 
     def private_name(name, context):
         if context and name.startswith("__") and not name.endswith("__"):
