@@ -272,6 +272,7 @@ def _delete_python_statements(source, definitions=None, imports=None):
                                for alias in node.names)]
             if (len(matches) != 1 or len(matches[0].names) != 1
                     or (isinstance(matches[0], ast.ImportFrom)
+                        and matches[0].level == 0
                         and matches[0].module == "__future__")):
                 raise ValueError("expected one top-level single-binding ordinary import: " + name)
             removed.append(matches[0])
