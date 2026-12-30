@@ -781,7 +781,14 @@ def test_resolved_calls_have_explicit_unsupported_scope_and_annotation_limits(tm
     assert report["scanned"] == 0
 
 
-@pytest.mark.parametrize("future", ["", "from __future__ import annotations\n"])
+@pytest.mark.parametrize("future", [
+    "",
+    "from __future__ import annotations\n",
+    "from .__future__ import annotations\n",
+    "from ..__future__ import annotations\n",
+    "from .__future__ import annotations as postponed\n",
+    "from ..__future__ import annotations as postponed\n",
+])
 @pytest.mark.parametrize("local", [False, True])
 def test_resolved_call_scope_mapping_consumes_eager_annotation_lambdas(future, local):
     body = ('x: (lambda: rp.run_path("skip.py")) = (lambda rp: rp.run_path("shadowed.py"))\n'
