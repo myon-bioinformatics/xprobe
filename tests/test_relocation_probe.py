@@ -1055,15 +1055,19 @@ def test_deletion_trial_detects_real_consumer_dependencies(tmp_path, cli, consum
 ])
 @pytest.mark.parametrize("relative_level, import_clause", [
     (0, "calculate"),
-    (1, "calculate"),
+    (1, "annotations"),
     (1, "annotations as calculate"),
-    (2, "calculate"),
+    (2, "annotations"),
     (2, "annotations as calculate"),
 ])
 def test_import_deletion_observes_real_consumer(tmp_path, cli, consumer, status,
                                                 relative_level, import_clause):
     import sys
 
+    # Python 3.12 treats unknown names in relative __future__ imports as invalid at compile time.
+    # Use a valid feature spelling for the non-aliased controls on every supported version.
+    binding = import_clause.split()[-1]
+    consumer = consumer.replace("calculate", binding)
     entry = "consumer.py"
     originals = {
         "canonical.py": b"def calculate(): return 42\n",
@@ -1097,9 +1101,9 @@ def test_import_deletion_observes_real_consumer(tmp_path, cli, consumer, status,
         ).stdout
 
     result = relocation_probe(tmp_path, {name: name for name in originals},
-                              observe=observe, python_import_deletions={entry: ["calculate"]})
+                              observe=observe, python_import_deletions={entry: [binding]})
     assert result["status"] == status
-    assert result["deleted_imports"] == {entry: ["calculate"]}
+    assert result["deleted_imports"] == {entry: [binding]}
     assert result["mutation_plan"]["contents_changed"] == 1
     assert result["mutation_plan"]["files_removed"] == 0
     assert result["candidate_attempted"] and len(roots) == 2
