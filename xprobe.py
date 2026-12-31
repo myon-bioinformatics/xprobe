@@ -1885,6 +1885,11 @@ def _python_call_context(tree):
     """Annotate existing AST call sites; no binding, execution or purity inference."""
     nodes = list(ast.walk(tree))
     parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
+    # Parsed statement nodes have one parent; index body edges once instead
+    # of scanning the same statement lists for each selected call.
+    body_children = {child for parent in nodes
+                     if isinstance(body := getattr(parent, "body", None), list)
+                     for child in body}
     definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     comprehensions = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
@@ -1895,15 +1900,15 @@ def _python_call_context(tree):
         loops, guarded, scope = [], False, None
         child, previous = node, None
         while (parent := parents.get(child)) is not None:
-            if ((isinstance(parent, definitions) and child in parent.body)
+            if ((isinstance(parent, definitions) and child in body_children)
                     or (isinstance(parent, ast.Lambda) and child is parent.body)):
                 scope = parent
                 break
             if ((isinstance(parent, (ast.For, ast.AsyncFor))
-                    and (child in parent.body or child is parent.target))
-                    or (isinstance(parent, ast.While) and (child in parent.body or child is parent.test))):
+                    and (child in body_children or child is parent.target))
+                    or (isinstance(parent, ast.While) and (child in body_children or child is parent.test))):
                 loops.append({"kind": type(parent).__name__, **location(parent)})
-            if isinstance(parent, (ast.Try, ast.TryStar)) and child in parent.body and parent.handlers:
+            if isinstance(parent, (ast.Try, ast.TryStar)) and child in body_children and parent.handlers:
                 guarded = True
             if isinstance(parent, comprehensions):
                 # The first iterable is evaluated once. The result, filters and
@@ -1944,7 +1949,7 @@ def _python_call_context(tree):
         sites, site_count = [], 0
         if (isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and scope in outer.body):
+                and scope in body_children):
             key = (outer, scope.name)
             if key not in ordered_argument_sites:
                 raw = argument_sites.get(key, ())
