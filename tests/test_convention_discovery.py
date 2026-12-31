@@ -761,6 +761,32 @@ mapping2 = [probe(item) for row in rows for item in probe(row)]
         assert not {"input", "input_hash", "repeat_count", "pure", "redundant"} & info.keys()
 
 
+def test_call_context_includes_for_and_async_for_assignment_targets():
+    source = """def outer(items, rows):
+    def callback(value):
+        probe(value)
+    for rows[probe("target")], rows[enqueue(callback)] in probe("once"):
+        probe("body")
+    else:
+        probe("else")
+async def outer_async(items, rows):
+    async for rows[probe("async-target")] in probe("async-once"):
+        probe("async-body")
+    else:
+        probe("async-else")
+"""
+    plain = xprobe.python_call_references(source, names="probe")
+    rows = xprobe.python_call_references(source, names="probe", include_context=True)
+    contexts = [row.pop("context") for row in rows]
+    assert rows == plain
+    assert [[loop["kind"] for loop in c["lexical_loops"]] for c in contexts] == [
+        [], ["For"], [], ["For"], [], ["AsyncFor"], [], ["AsyncFor"], [],
+    ]
+    site, = contexts[0]["lexical_function_argument_sites"]
+    assert site["call"] == "enqueue" and site["line"] == 4
+    assert contexts[0]["lexical_function_argument_site_count"] == 1
+
+
 def test_call_context_bounds_lexical_argument_observations():
     source = "def outer(values):\n    def drawn(value):\n        probe(value)\n    for value in values:\n"
     source += "        enqueue(drawn, value)\n" * 41
