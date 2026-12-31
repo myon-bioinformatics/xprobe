@@ -787,14 +787,42 @@ async def outer_async(items, rows):
     assert contexts[0]["lexical_function_argument_site_count"] == 1
 
 
-def test_call_context_bounds_lexical_argument_observations():
-    source = "def outer(values):\n    def drawn(value):\n        probe(value)\n    for value in values:\n"
-    source += "        enqueue(drawn, value)\n" * 41
-    row, = xprobe.python_call_references(source, names="probe", include_context=True)
-    context = row["context"]
-    assert context["lexical_function_argument_site_count"] == 41
-    assert len(context["lexical_function_argument_sites"]) == 32
-    assert [site["line"] for site in context["lexical_function_argument_sites"]] == list(range(5, 37))
+def test_call_context_bounds_lexical_argument_observations(monkeypatch):
+    source = """def outer(values):
+    def drawn(value):
+        probe(value)
+        probe(value)
+    for value in values:
+        if value:
+            enqueue(drawn, value)
+"""
+    source += "        enqueue(drawn, value)\n" * 40
+    source += """def other(values):
+    def drawn(value):
+        probe(value)
+    for value in values:
+        register(drawn)
+"""
+    sort_sizes = []
+
+    def counted_sort(values, *, key=None, reverse=False):
+        if (isinstance(values, (tuple, list)) and values
+                and isinstance(values[0], dict) and "loops" in values[0]):
+            sort_sizes.append(len(values))
+        return sorted(values, key=key, reverse=reverse)
+
+    monkeypatch.setattr(xprobe, "sorted", counted_sort, raising=False)
+    first, second, other = xprobe.python_call_references(source, names="probe", include_context=True)
+    a, b, c = (row["context"] for row in (first, second, other))
+    assert a == b
+    assert a["lexical_function_argument_site_count"] == 41
+    assert len(a["lexical_function_argument_sites"]) == 32
+    assert [site["line"] for site in a["lexical_function_argument_sites"]] == list(range(7, 39))
+    assert a["lexical_function_argument_sites"] is not b["lexical_function_argument_sites"]
+    assert c["lexical_function_argument_site_count"] == 1
+    site, = c["lexical_function_argument_sites"]
+    assert site["call"] == "register"
+    assert sorted(sort_sizes) == [1, 41]
 
 
 def test_call_context_preserves_resolved_import_selection():
