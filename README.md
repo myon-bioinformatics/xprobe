@@ -178,6 +178,19 @@ Omit the argument filter to inventory all selected calls. The caller supplies
 spellings (including aliases); code is not executed, and computed paths,
 binding, reachability and semantic equivalence are not inferred. Repeated
 literals are review candidates, not proof that code is safe to delete.
+For a suspected costly classifier, add `include_context=True` or
+`--call-context` to the existing call-reference scan. It records whether the
+result is discarded, whether the call is in a try body with a handler,
+lexical loop regions, and same-spelling nested function names passed as
+arguments inside an enclosing loop. This last clue does **not** resolve
+bindings or prove callback invocation. It returns up to 32 lexical argument
+sites per call and the total lexical count (not a runtime count). Unused
+expression-statement results can be intentional validation or effects; a loop is not proof of repeated work. No private
+argument values, cost, purity, runtime frequency or equivalence are inferred.
+Use the existing runtime measurement probes to verify the selected candidate.
+For example: `python -S xprobe.py --root . --call-reference render_fragment --call-context`.
+The optional context does not change the set of references or exit codes.
+
 Column is the AST's one-based UTF-8 byte offset. Existing bounded discovery
 and exit codes (0 clean, 1 findings, 2 incomplete) are reused. After migration,
 use the existing mutation probe to test that a reintroduced call is rejected.
