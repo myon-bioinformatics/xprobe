@@ -16,7 +16,7 @@ With `width = len(pairs)`, the model represents a mask by `BitVec width`.
 
 | Audited theorem, in namespace `Xprobe` | Property | Python connection |
 | --- | --- | --- |
-| `covered_exact` | A bit is covered exactly when at least one chosen mask contains it | `covered = 0` and `covered |= masks[case['id']]` over any chosen prefix |
+| `covered_exact` | A bit is covered exactly when at least one chosen mask contains it | `covered = 0` and `covered \|= masks[case['id']]` over any chosen prefix |
 | `selected_prefix_monotone` | Extending the chosen prefix cannot lose a covered bit | Successive coverage updates |
 | `marginal_exact` | A marginal bit is set exactly when the candidate contains it and every previously chosen mask lacks it | The argument of `_factor_popcount(masks[remaining[index]['id']] & ~covered)` |
 
