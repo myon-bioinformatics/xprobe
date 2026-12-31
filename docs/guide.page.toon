@@ -61,7 +61,7 @@ blocks[3]:
                   key: xprobe/uv
                   steps[2]{id,title,command,needs,run}:
                     get,📥 ファイルを置く,"curl -fsSLO https://raw.githubusercontent.com/myon-bioinformatics/xprobe/main/xprobe.py",🌐 ネットワーク,false
-                    help,❓ ヘルプ,"uv run --no-project --python \">=3.11\" python -S xprobe.py --help","",true
+                    help,❓ ヘルプ,"uv run --no-project --python \">=3.12\" python -S xprobe.py --help","",true
   - type: section
     title: 🔗 リンク
     blocks[1]:
