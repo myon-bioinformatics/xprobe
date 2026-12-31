@@ -1932,21 +1932,30 @@ def _python_call_context(tree):
             candidate = {"call": _python_dotted_name(node.func), **location(node), "loops": loops}
             argument_sites.setdefault((scope, name), []).append(candidate)
 
+    # Multiple selected calls in the same nested function share this observation.
+    ordered_argument_sites = {}
+
     def observe(node):
         scope, loops, guarded = calls[node]
         # Only a directly nested function definition in its enclosing function
         # can be considered here. Same-spelling argument use is reported
         # explicitly as lexical, never as a resolved callback call.
         outer = parents.get(scope)
-        sites = ()
+        sites, site_count = [], 0
         if (isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and scope in outer.body):
-            sites = argument_sites.get((outer, scope.name), ())
+            key = (outer, scope.name)
+            if key not in ordered_argument_sites:
+                raw = argument_sites.get(key, ())
+                ordered_argument_sites[key] = (
+                    sorted(raw, key=lambda row: (row["line"], row["column"], row["call"]))[:site_limit],
+                    len(raw),
+                )
+            sites, site_count = ordered_argument_sites[key]
         parent = parents.get(node)
         if isinstance(parent, ast.Await):
             parent = parents.get(parent)
-        ordered_sites = sorted(sites, key=lambda row: (row["line"], row["column"], row["call"]))
         return {
             "discarded_result": isinstance(parent, ast.Expr),
             "try_body_with_handler": guarded,
@@ -1955,8 +1964,8 @@ def _python_call_context(tree):
                 **location(scope),
             },
             "lexical_loops": loops,
-            "lexical_function_argument_sites": ordered_sites[:site_limit],
-            "lexical_function_argument_site_count": len(ordered_sites),
+            "lexical_function_argument_sites": sites.copy(),
+            "lexical_function_argument_site_count": site_count,
         }
 
     return observe
