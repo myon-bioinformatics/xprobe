@@ -1899,7 +1899,8 @@ def _python_call_context(tree):
                     or (isinstance(parent, ast.Lambda) and child is parent.body)):
                 scope = parent
                 break
-            if ((isinstance(parent, (ast.For, ast.AsyncFor)) and child in parent.body)
+            if ((isinstance(parent, (ast.For, ast.AsyncFor))
+                    and (child in parent.body or child is parent.target))
                     or (isinstance(parent, ast.While) and (child in parent.body or child is parent.test))):
                 loops.append({"kind": type(parent).__name__, **location(parent)})
             if isinstance(parent, (ast.Try, ast.TryStar)) and child in parent.body and parent.handlers:
