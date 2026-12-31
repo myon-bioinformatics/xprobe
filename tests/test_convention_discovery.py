@@ -825,6 +825,50 @@ def test_call_context_bounds_lexical_argument_observations(monkeypatch):
     assert sorted(sort_sizes) == [1, 41]
 
 
+def test_call_context_indexes_body_edges_without_repeated_membership():
+    import ast
+
+    class NoMembership(list):
+        def __contains__(self, value):
+            raise AssertionError("repeated statement-list scan")
+
+    source = """def outer():
+    def callback():
+        probe("nested")
+    for value in probe("once"):
+        try:
+            probe("guarded")
+            enqueue(callback)
+        except ValueError:
+            probe("handler")
+    else:
+        probe("else")
+    while probe("condition"):
+        probe("body")
+"""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list):
+            node.body = NoMembership(body)
+    observe = xprobe._python_call_context(tree)
+    contexts = {node.args[0].value: observe(node) for node in ast.walk(tree)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "probe"}
+    assert set(contexts) == {"nested", "once", "guarded", "handler", "else",
+                             "condition", "body"}
+    assert contexts["nested"]["lexical_function_argument_site_count"] == 1
+    site, = contexts["nested"]["lexical_function_argument_sites"]
+    assert site["call"] == "enqueue"
+    assert contexts["guarded"]["try_body_with_handler"]
+    assert not contexts["handler"]["try_body_with_handler"]
+    assert {key: [loop["kind"] for loop in value["lexical_loops"]]
+            for key, value in contexts.items()} == {
+        "nested": [], "once": [], "guarded": ["For"], "handler": ["For"],
+        "else": [], "condition": ["While"], "body": ["While"],
+    }
+
+
 def test_call_context_preserves_resolved_import_selection():
     source = "from runpy import run_path as load\nfor path in paths:\n    load(path)\n"
     plain, = xprobe.python_call_references(source, names="runpy.run_path", resolve_imports=True)
