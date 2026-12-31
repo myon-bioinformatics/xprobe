@@ -19,27 +19,27 @@ blocks[3]:
               output,"curl -fsSLO https://raw.githubusercontent.com/myon-bioinformatics/xprobe/main/xprobe.py"
           - type: section
             title: ▶️ 実行
-            blocks[4]:
-              - type: card
-                title: 🔎 検索
-                text: 文字どおりに探します（--regex で正規表現）。 練習では配布ファイル自身を検索するので、自分のプロジェクトは不要です。結果が空なら、まず対象ファイルと検索語を確かめます。この検索だけで他のファイルにも無いとは判断できません。
-                blocks[1]{type,text}:
-                  output,python xprobe.py --search __version__ --root xprobe.py --brief
-              - type: card
-                title: 🏷️ 名前つき正規表現
-                text: 組み込みの正規表現を一覧します（--preset NAME で使用）。
-                blocks[1]{type,text}:
-                  output,python xprobe.py --presets
-              - type: card
-                title: 🧬 定義を探す
-                text: Python の関数・クラス定義を JSON で出します。
-                blocks[1]{type,text}:
-                  output,python xprobe.py --symbols xprobe.py --symbol-pattern 'run_*'
-              - type: card
-                title: 🧪 JUnit XML
-                text: 手元にある JUnit XML を読み、失敗・エラーのテスト名を JSON に出します。pytest は読み取りには不要です。
-                blocks[1]{type,text}:
-                  output,python -S xprobe.py --junit pytest-results.xml
+            blocks[1]:
+              - type: gallery
+                label: 実行の例
+                look: wide
+                items[4]:
+                  - title: 🔎 検索
+                    note: 文字どおりに探します（--regex で正規表現）。 練習では配布ファイル自身を検索するので、自分のプロジェクトは不要です。結果が空なら、まず対象ファイルと検索語を確かめます。この検索だけで他のファイルにも無いとは判断できません。
+                    blocks[1]{type,text}:
+                      output,python xprobe.py --search __version__ --root xprobe.py --brief
+                  - title: 🏷️ 名前つき正規表現
+                    note: 組み込みの正規表現を一覧します（--preset NAME で使用）。
+                    blocks[1]{type,text}:
+                      output,python xprobe.py --presets
+                  - title: 🧬 定義を探す
+                    note: Python の関数・クラス定義を JSON で出します。
+                    blocks[1]{type,text}:
+                      output,python xprobe.py --symbols xprobe.py --symbol-pattern 'run_*'
+                  - title: 🧪 JUnit XML
+                    note: 手元にある JUnit XML を読み、失敗・エラーのテスト名を JSON に出します。pytest は読み取りには不要です。
+                    blocks[1]{type,text}:
+                      output,python -S xprobe.py --junit pytest-results.xml
       - label: 🔬 検証ガイド
         blocks[1]:
           - type: runbook
