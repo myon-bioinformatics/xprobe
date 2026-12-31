@@ -699,6 +699,121 @@ def test_call_reference_cli_reuses_bounded_discovery(tmp_path, capsys):
         xprobe.discover_call_references(tmp_path, names="run_path", argument_patterns="*.py")
 
 
+def test_call_context_flags_discarded_validation_with_nested_argument_in_outer_loop():
+    source = """def build(pages):
+    def drawn(match):
+        try:
+            render_fragment(match[0], build_time={})
+            return match[0]
+        except ValueError:
+            return "fallback"
+    results = []
+    for page in pages:
+        results.append(FENCE.sub(drawn, page))
+    return results
+"""
+    # The old inventory has no context. The opt-in report adds coordinates and
+    # lexical evidence only, not arguments, source excerpts or inferred counts.
+    old = xprobe.python_call_references(source, names="render_fragment")
+    row, = xprobe.python_call_references(source, names="render_fragment", include_context=True)
+    context = row.pop("context")
+    assert [row] == old
+    assert context == {
+        "discarded_result": True, "try_body_with_handler": True,
+        "scope": {"kind": "FunctionDef", "name": "drawn", "line": 2, "column": 5},
+        "lexical_loops": [],
+        "lexical_function_argument_sites": [{"call": "FENCE.sub", "line": 10, "column": 24,
+            "loops": [{"kind": "For", "line": 9, "column": 5}]}],
+        "lexical_function_argument_site_count": 1,
+    }
+
+
+def test_call_context_distinguishes_used_values_once_iterables_and_nested_definitions():
+    source = """for item in probe("once"):
+    result = probe(item)
+    probe(item)
+    def later():
+        probe(item)
+else:
+    probe("else")
+while probe("condition"):
+    probe("body")
+mapping = {item: probe(item) for item in probe("first") if probe(item)}
+mapping2 = [probe(item) for row in rows for item in probe(row)]
+"""
+    rows = xprobe.python_call_references(source, names="probe", include_context=True)
+    context = [row["context"] for row in rows]
+    assert [(row["line"], c["discarded_result"], [loop["kind"] for loop in c["lexical_loops"]])
+            for row,c in zip(rows,context,strict=True)] == [
+        (1, False, []), (2, False, ["For"]), (3, True, ["For"]),
+        (5, True, []), (7, True, []), (8, False, ["While"]), (9, True, ["While"]),
+        (10, False, ["DictComp"]), (10, False, []), (10, False, ["DictComp"]),
+        (11, False, ["ListComp"]), (11, False, ["ListComp"]),
+    ]
+    assert all(not c["lexical_function_argument_sites"] for c in context)
+
+    # Neither a literal repeated syntax nor changing lexical input proves that
+    # the runtime sees equal values or that ignoring the result is redundant.
+    for supplied in ('"fixed"', 'item'):
+        source = f'for item in values:\n    probe({supplied})'
+        info = xprobe.python_call_references(source, names="probe", include_context=True)[0]["context"]
+        assert info["discarded_result"] and info["lexical_loops"][0]["kind"] == "For"
+        assert not {"input", "input_hash", "repeat_count", "pure", "redundant"} & info.keys()
+
+
+def test_call_context_bounds_lexical_argument_observations():
+    source = "def outer(values):\n    def drawn(value):\n        probe(value)\n    for value in values:\n"
+    source += "        enqueue(drawn, value)\n" * 41
+    row, = xprobe.python_call_references(source, names="probe", include_context=True)
+    context = row["context"]
+    assert context["lexical_function_argument_site_count"] == 41
+    assert len(context["lexical_function_argument_sites"]) == 32
+    assert [site["line"] for site in context["lexical_function_argument_sites"]] == list(range(5, 37))
+
+
+def test_call_context_preserves_resolved_import_selection():
+    source = "from runpy import run_path as load\nfor path in paths:\n    load(path)\n"
+    plain, = xprobe.python_call_references(source, names="runpy.run_path", resolve_imports=True)
+    row, = xprobe.python_call_references(source, names="runpy.run_path",
+                                        resolve_imports=True, include_context=True)
+    assert row.pop("context")["discarded_result"] and row == plain
+
+
+def test_call_context_is_lexical_not_binding_effects_or_purity(tmp_path, capsys):
+    source = """def outer(values):
+    def callback(value):
+        probe(value, secret="synthetic-private-value")
+    replacement = callback
+    callback = another
+    for value in values:
+        enqueue(callback, callback, value)
+    callback(value)
+"""
+    row, = xprobe.python_call_references(source, names="probe", include_context=True)
+    assert row["context"]["discarded_result"]
+    # The name may be rebound and enqueue may not invoke it. Exactly one
+    # same-spelling argument site is noted, NOT a resolved call or repeat count.
+    site, = row["context"]["lexical_function_argument_sites"]
+    assert site["call"] == "enqueue" and site["line"] == 7
+    assert not row["context"]["try_body_with_handler"]
+    assert "synthetic-private-value" not in json.dumps(row)
+    path = tmp_path / "call.py"
+    path.write_text(source, encoding="utf-8")
+    args = ["--root", str(tmp_path), "--call-reference", "probe", "--call-context"]
+    assert xprobe.main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["references"][0]["context"] == row["context"]
+    assert xprobe.main(args + ["--brief"]) == 1
+    assert "[discarded] [lexical repetition clue]" in capsys.readouterr().out
+    with pytest.raises(TypeError):
+        xprobe.python_call_references(source, names="probe", include_context=1)
+    with pytest.raises(TypeError):
+        xprobe.discover_call_references(tmp_path, names="probe", include_context=1)
+    with pytest.raises(SystemExit) as failure:
+        xprobe.main(["--call-context"])
+    assert failure.value.code == 2
+
+
 @pytest.mark.parametrize("source,spelling", [
     ('import runpy as rp\nrp.run_path("provider.py")', "rp.run_path"),
     ('from runpy import run_path as load\nload("provider.py")', "load"),
