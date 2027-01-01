@@ -1964,6 +1964,29 @@ def f(a):
     assert result == python_ast_mutation_catalog(source)
 
 
+def test_ast_mutation_catalog_folds_guard_exclusion_into_postorder(monkeypatch):
+    import ast
+    from types import SimpleNamespace
+
+    import xprobe
+
+    # The protected literal is reached through both scalar and list fields.
+    # Unprotected siblings and descendants must still generate their faults.
+    source = ("if " + "not " * 128 + '(a == "__main__"):\n    pass\n'
+              'if not (a == ["__main__", b == "inside"]):\n    pass\n'
+              'if not (b == "ok"):\n    pass\n')
+    expected = python_ast_mutation_catalog(source)
+    assert expected["kinds"] == ["constant", "compare", "constant", "compare", "not"]
+    assert expected["equivalent"] == 0
+
+    def repeated_walk(node):
+        pytest.fail("guard discovery must reuse the postorder traversal")
+
+    # Replace only the provider's ast binding, not stdlib AST internals.
+    monkeypatch.setattr(xprobe, "ast", SimpleNamespace(**{**vars(ast), "walk": repeated_walk}))
+    assert python_ast_mutation_catalog(source) == expected
+
+
 def test_ast_mutation_catalog_exact_fault_rules_and_limits():
     import ast
 

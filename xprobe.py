@@ -2419,25 +2419,24 @@ def python_ast_mutation_catalog(source, *, max_bytes=1_000_000,
              ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
     sites = []
 
-    def main_guard(node):
-        return any(isinstance(part, ast.Constant) and part.value == "__main__"
-                   for part in ast.walk(node))
-
     def visit(node, owner=None, key=None):
+        # Fold the guard exclusion into the existing postorder traversal.
+        # |= visits every child even after finding a protected literal.
+        has_main = isinstance(node, ast.Constant) and node.value == "__main__"
         for field, value in ast.iter_fields(node):
             if isinstance(value, ast.AST):
-                visit(value, node, field)
+                has_main |= visit(value, node, field)
             elif isinstance(value, list):
                 for index, item in enumerate(value):
                     if isinstance(item, ast.AST):
-                        visit(item, value, index)
+                        has_main |= visit(item, value, index)
         kind, replacement = None, None
         if (isinstance(node, ast.Compare) and len(node.ops) == 1
-                and type(node.ops[0]) in flips and not main_guard(node)):
+                and type(node.ops[0]) in flips and not has_main):
             kind = "compare"
             replacement = ast.Compare(left=node.left, ops=[flips[type(node.ops[0])]()],
                                       comparators=node.comparators)
-        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and not main_guard(node):
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and not has_main:
             kind, replacement = "not", node.operand
         elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
               and node.value != "__main__" and node is not doc):
@@ -2454,6 +2453,7 @@ def python_ast_mutation_catalog(source, *, max_bytes=1_000_000,
             if kind != "not":
                 replacement = ast.fix_missing_locations(ast.copy_location(replacement, node))
             sites.append((kind, owner, key, node, replacement))
+        return has_main
 
     def put(owner, key, value):
         if isinstance(owner, list):
