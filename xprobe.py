@@ -257,19 +257,24 @@ def _delete_python_statements(source, definitions=None, imports=None):
     try:
         original, encoding = _decode_mutation_source(source)
         lines = list(io.StringIO(original, newline=""))
+        # Index only requested names in one pass, retaining declaration order
+        # for validation and one match per statement even for repeated aliases.
+        definition_sites = {name: [] for name in definitions or ()}
+        import_sites = {name: [] for name in imports or ()}
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if node.name in definition_sites:
+                    definition_sites[node.name].append(node)
+            elif import_sites and isinstance(node, (ast.Import, ast.ImportFrom)):
+                for name in {alias.asname or alias.name.split(".", 1)[0] for alias in node.names}:
+                    if name in import_sites:
+                        import_sites[name].append(node)
         removed = []
-        for name in definitions or ():
-            matches = [node for node in tree.body
-                       if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                       and node.name == name]
+        for name, matches in definition_sites.items():
             if len(matches) != 1:
                 raise ValueError("expected one top-level definition: " + name)
             removed.append(matches[0])
-        for name in imports or ():
-            matches = [node for node in tree.body
-                       if isinstance(node, (ast.Import, ast.ImportFrom))
-                       and any((alias.asname or alias.name.split(".", 1)[0]) == name
-                               for alias in node.names)]
+        for name, matches in import_sites.items():
             if (len(matches) != 1 or len(matches[0].names) != 1
                     or (isinstance(matches[0], ast.ImportFrom)
                         and matches[0].level == 0
@@ -289,7 +294,8 @@ def _delete_python_statements(source, definitions=None, imports=None):
                 line = lines[index]
                 lines[index] = line[len(line.rstrip("\r\n")):]
         candidate = "".join(lines).encode(encoding)
-        expected = ast.Module(body=[node for node in tree.body if node not in removed],
+        removed_sites = set(removed)
+        expected = ast.Module(body=[node for node in tree.body if node not in removed_sites],
                               type_ignores=tree.type_ignores)
         candidate_tree = ast.parse(candidate)
         if ast.dump(candidate_tree) != ast.dump(expected):
