@@ -959,6 +959,58 @@ def test_combined_mutated_byte_limit(tmp_path):
                          python_renames={"a.py": {"a": "long"}})
 
 
+
+def test_aggregate_rename_budget_stops_before_remaining_files(tmp_path, monkeypatch):
+    import xprobe
+
+    files = {f"file_{index}.py": f"file_{index}.py" for index in range(4)}
+    original = b"a = 1\n"
+    for name in files:
+        (tmp_path / name).write_bytes(original)
+    calls = []
+    rename = xprobe.rename_python_names
+
+    def counted(data, names, **kwargs):
+        calls.append(names)
+        return rename(data, names, **kwargs)
+
+    monkeypatch.setattr(xprobe, "rename_python_names", counted)
+    observed = []
+    rules = {name: {"a": "long_name_12"} for name in files}
+    with pytest.raises(ValueError, match="mutated files exceed max_bytes"):
+        relocation_probe(tmp_path, files, observe=lambda *args: observed.append(args),
+                         max_bytes=24, python_renames=rules)
+    assert len(calls) == 2
+    assert observed == []
+    assert all((tmp_path / name).read_bytes() == original for name in files)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_aggregate_rename_budget_allows_compensating_shrink(tmp_path, reverse):
+    originals = {"a.py": b"a = 1\n", "b.py": b"long_name = 1\n",
+                 "fixed.txt": b"fixed"}
+    for name, data in originals.items():
+        (tmp_path / name).write_bytes(data)
+    rules = {"a.py": {"a": "long_name"}, "b.py": {"long_name": "a"}}
+    if reverse:
+        rules = dict(reversed(list(rules.items())))
+    observed = []
+
+    def observe(root, placements):
+        observed.append({name: path.read_bytes() for name, path in placements.items()})
+        return b"same"
+
+    result = relocation_probe(tmp_path, {name: name for name in originals},
+                              observe=observe, python_renames=rules,
+                              max_bytes=sum(map(len, originals.values())))
+    assert result["status"] == "pass"
+    assert result["mutation_plan"]["contents_changed"] == 2
+    assert observed == [originals, {"a.py": originals["b.py"],
+                                    "b.py": originals["a.py"],
+                                    "fixed.txt": originals["fixed.txt"]}]
+    assert all((tmp_path / name).read_bytes() == data for name, data in originals.items())
+
+
 @pytest.mark.parametrize("consumer, removed, status, baseline, candidate", [
     (b"from canonical import calculate\nprint(calculate())\n",
      ["legacy.py"], "pass", b"42", b"42"),
