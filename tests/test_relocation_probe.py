@@ -1231,6 +1231,59 @@ def test_import_deletion_reuses_statement_mutation_with_definition(tmp_path):
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_batch_statement_deletion_preserves_unselected_bindings(tmp_path, reverse):
+    names = [f"old_{i}" for i in range(128)]
+    aliases = [f"unused_{i}" for i in range(128)]
+    tail = b"import math as kept_math\r\nvalue = kept_math.isqrt(1764)\r\n"
+    original = ("".join(f"import math as {alias}\r\ndef {name}(): return 1\r\n"
+                        for name, alias in zip(names, aliases)).encode() + tail)
+    path = tmp_path / "entry.py"
+    path.write_bytes(original)
+    seen = []
+
+    def observe(root, placements):
+        data = placements["entry.py"].read_bytes()
+        namespace = {}
+        exec(compile(data, "entry.py", "exec"), namespace)
+        seen.append((root, data, namespace["value"]))
+        return str(namespace["value"]).encode()
+
+    result = relocation_probe(
+        tmp_path, {"entry.py": "entry.py"}, observe=observe,
+        python_deletions={"entry.py": names[::-1] if reverse else names},
+        python_import_deletions={"entry.py": aliases[::-1] if reverse else aliases})
+    assert result["status"] == "pass"
+    assert result["candidate_attempted"] is True
+    assert result["deleted_definitions"] == {"entry.py": sorted(names)}
+    assert result["deleted_imports"] == {"entry.py": sorted(aliases)}
+    assert result["mutation_plan"]["contents_changed"] == 1
+    assert [data for _, data, _ in seen] == [original, b"\r\n" * 256 + tail]
+    assert [value for _, _, value in seen] == [42, 42]
+    assert all(not root.exists() for root, _, _ in seen)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("data, definitions, imports, message", [
+    (b"import os as x, sys as x\n", None, ["x"],
+     "expected one top-level single-binding ordinary import: x"),
+    (b"import os as x\nimport sys as x\n", None, ["x"],
+     "expected one top-level single-binding ordinary import: x"),
+    (b"def old(): pass\n", ["missing", "old"], ["missing"],
+     "expected one top-level definition: missing"),
+])
+def test_indexed_deletion_preserves_rejection_order(tmp_path, data, definitions, imports, message):
+    path = tmp_path / "entry.py"
+    path.write_bytes(data)
+    options = {"python_import_deletions": {"entry.py": imports}}
+    if definitions is not None:
+        options["python_deletions"] = {"entry.py": definitions}
+    with pytest.raises(ValueError, match=message):
+        relocation_probe(tmp_path, {"entry.py": "entry.py"},
+                         observe=lambda *_: pytest.fail("invalid plan ran"), **options)
+    assert path.read_bytes() == data
+
+
 def test_delete_definitions_preserves_encoding_and_unrelated_ast(tmp_path):
     source_bytes = (
         b"# coding: latin-1\r\n"
