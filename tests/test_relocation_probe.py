@@ -1795,6 +1795,31 @@ def test_single_factor_plan_does_not_enumerate_unselected_combinations(monkeypat
     assert plan["cases"] == [{"id": name, "factors": [name]} for name in ids]
 
 
+@pytest.mark.parametrize("seed", [-2**63, 578, 2**63 - 1])
+def test_relocation_factor_sparse_rank_matches_complete_order(seed):
+    import hashlib
+    import itertools
+    import json
+    from xprobe import relocation_factor_cases
+
+    ids = [f"f{i:02}" for i in range(12)]
+    # Independent full-sort oracle, including the documented hash tie-break.
+    groups = [group for size in range(2, 13)
+              for group in itertools.combinations(ids, size)]
+    ranked = sorted(groups, key=lambda group: (
+        hashlib.sha256(json.dumps([seed, *group], separators=(",", ":"))
+                       .encode("ascii")).digest(), group))
+    for budget in (1, 32, 510, 511, 4095):
+        plan = relocation_factor_cases(ids[::-1], seed=seed, max_order=12,
+                                       combination_count=budget)
+        expected = [(name,) for name in ids] + ranked[:budget]
+        assert plan["cases"] == [{"id": "+".join(group), "factors": list(group)}
+                                 for group in expected]
+        assert plan["candidate_total"] == 4095
+        assert plan["selected_count"] == len(expected)
+        assert plan["all_candidates_selected"] is (budget >= len(ranked))
+
+
 @pytest.mark.parametrize("ids, options", [
     ([], {}), (["a", "a"], {}), (["a+b"], {}), (["a"], {"seed": True}),
     (["a"], {"seed": 2**63}), (["a"], {"max_order": 0}),
