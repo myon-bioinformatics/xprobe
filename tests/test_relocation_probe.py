@@ -1455,6 +1455,39 @@ def test_scoped_rename_leaves_other_bindings_attributes_and_literals():
     assert rename_python_names(data, {"old": "probe_local"}, scope="first") == expected
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "latin-1"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_scoped_rename_many_names_on_unicode_line(encoding, newline):
+    from xprobe import rename_python_names
+
+    literal = repr("café old other" if encoding == "latin-1" else "日本語😀 old other")
+    cookie = "latin-1" if encoding == "latin-1" else "utf-8"
+
+    def source(first, second):
+        return newline.join([
+            "# coding: " + cookie,
+            "old = 7",
+            "def f():",
+            f"    {first} = 42; {second} = 3",
+            f"    return ({literal}, " + (f"{first}, {second}, " * 512) + literal + ")",
+            "def g(): return old",
+        ]).encode(encoding)
+
+    original = source("old", "other")
+    expected = source("probe_local", "probe_other")
+    result = rename_python_names(original, {"old": "probe_local", "other": "probe_other"}, scope="f")
+    assert result == expected
+    before, after = {}, {}
+    exec(compile(original, "before.py", "exec"), before)
+    exec(compile(result, "after.py", "exec"), after)
+    assert before["f"]() == after["f"]() == (
+        ("café old other" if encoding == "latin-1" else "日本語😀 old other",)
+        + (42, 3) * 512
+        + ("café old other" if encoding == "latin-1" else "日本語😀 old other",)
+    )
+    assert before["g"]() == after["g"]() == 7
+
+
 @pytest.mark.parametrize("data, scope", [
     (b"def f(old): return old\n", "f"),
     (b"old = 1\ndef f():\n global old\n old += 1\n", "f"),

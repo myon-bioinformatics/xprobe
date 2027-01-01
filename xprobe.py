@@ -108,9 +108,20 @@ def _local_rename_sites(source, tree, original, names, scope):
             raise ValueError("scope rename cannot rewrite this binding or annotation")
     lines = original.split("\n")
     # AST columns are UTF-8 byte offsets; tokenizer columns are characters.
-    return {(part.lineno, len(lines[part.lineno - 1].encode("utf-8")
-                              [:part.col_offset].decode("utf-8")))
-            for part in parts if isinstance(part, ast.Name) and part.id in names}
+    # Visit byte offsets in physical order so a long generated line is
+    # encoded once and each UTF-8 prefix segment is decoded at most once.
+    positions = sorted({(part.lineno, part.col_offset) for part in parts
+                        if isinstance(part, ast.Name) and part.id in names})
+    sites = set()
+    previous_line = 0
+    for line, offset in positions:
+        if line != previous_line:
+            encoded = lines[line - 1].encode("utf-8")
+            previous_line, previous_offset, column = line, 0, 0
+        column += len(encoded[previous_offset:offset].decode("utf-8"))
+        sites.add((line, column))
+        previous_offset = offset
+    return sites
 
 
 def _decode_mutation_source(source):
