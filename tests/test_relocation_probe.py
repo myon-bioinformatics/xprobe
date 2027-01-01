@@ -1232,7 +1232,18 @@ def test_import_deletion_reuses_statement_mutation_with_definition(tmp_path):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_batch_statement_deletion_preserves_unselected_bindings(tmp_path, reverse):
+def test_batch_statement_deletion_preserves_unselected_bindings(tmp_path, reverse, monkeypatch):
+    import ast
+    import xprobe
+
+    validations = []
+    real_compile = compile
+
+    def observe_compile(source, filename, mode, **kwargs):
+        validations.append((filename, isinstance(source, ast.Module)))
+        return real_compile(source, filename, mode, **kwargs)
+
+    monkeypatch.setattr(xprobe, "compile", observe_compile, raising=False)
     names = [f"old_{i}" for i in range(128)]
     aliases = [f"unused_{i}" for i in range(128)]
     tail = b"import math as kept_math\r\nvalue = kept_math.isqrt(1764)\r\n"
@@ -1258,6 +1269,8 @@ def test_batch_statement_deletion_preserves_unselected_bindings(tmp_path, revers
     assert result["deleted_definitions"] == {"entry.py": sorted(names)}
     assert result["deleted_imports"] == {"entry.py": sorted(aliases)}
     assert result["mutation_plan"]["contents_changed"] == 1
+    assert validations == [("<xprobe-deletion-source>", True),
+                           ("<xprobe-deletion-candidate>", True)]
     assert [data for _, data, _ in seen] == [original, b"\r\n" * 256 + tail]
     assert [value for _, _, value in seen] == [42, 42]
     assert all(not root.exists() for root, _, _ in seen)
