@@ -261,8 +261,8 @@ def _delete_python_statements(source, definitions=None, imports=None):
                 or len(set(names)) != len(names)):
             raise ValueError("expected unique explicit Python " + kind + " names")
     try:
-        compile(source, "<xprobe-deletion-source>", "exec", dont_inherit=True)
         tree = ast.parse(source)
+        compile(tree, "<xprobe-deletion-source>", "exec", dont_inherit=True)
     except SyntaxError as exc:
         raise ValueError("deletion source does not compile") from exc
     try:
@@ -315,7 +315,7 @@ def _delete_python_statements(source, definitions=None, imports=None):
         # the module docstring without changing the remaining AST nodes.
         if ast.get_docstring(tree, clean=False) != ast.get_docstring(candidate_tree, clean=False):
             raise ValueError("deletion changes module docstring")
-        compile(candidate, "<xprobe-deletion-candidate>", "exec", dont_inherit=True)
+        compile(candidate_tree, "<xprobe-deletion-candidate>", "exec", dont_inherit=True)
         return candidate
     except SyntaxError as exc:
         raise ValueError("deletion candidate does not compile") from exc
