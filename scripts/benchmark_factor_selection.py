@@ -99,15 +99,51 @@ def measure(method, budget, seed, repeats, batch):
             'consumer': consumer_check(report['cases'])}
 
 
+def report_text(report):
+    """Existing JSON receipt layout: one compact row per line."""
+    header = json.dumps({k: v for k, v in report.items() if k != 'rows'}, indent=2)
+    encoded = header[:-2] + ',\n  \"rows\": [\n'
+    encoded += ',\n'.join('    ' + json.dumps(row) for row in report['rows']) + '\n  ]\n}\n'
+    return encoded
+
+
+def restore_archived_receipt(markdown):
+    """Restore the historical v1 receipt, including numeric spelling and original bytes."""
+    marker = "## Historical receipt (native TOON)\n\n```toon\n"
+    if markdown.count(marker) != 1:
+        raise ValueError("expected one historical TOON receipt")
+    _before, _marker, block = markdown.partition(marker)
+    if not block.endswith("\n```\n") or "\n```\n" in block[:-4]:
+        raise ValueError("invalid historical TOON fence")
+    root = Path(__file__).resolve().parents[1]
+    codec = xprobe._cli_args_module().load_vendored(
+        'xprobe_benchmark_json', root / 'vendor/json_structure.py'
+    )
+    document = codec.parse_toon(block[:-4])
+    report = codec.restore_typed_json(document)
+    encoded = report_text(report)
+    codec.verify_projected_json(document, encoded)
+    return encoded
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--repeats', type=int, default=5)
     parser.add_argument('--batch', type=int, default=25)
     parser.add_argument('--worker', nargs=3, metavar=('METHOD', 'BUDGET', 'SEED'))
+    parser.add_argument('--restore-receipt', action='store_true', help='restore the archived v1 receipt without measuring')
     args = parser.parse_args(argv)
     if args.repeats < 1 or args.batch < 1:
         parser.error('repeats and batch must be positive')
+    if args.restore_receipt:
+        if args.worker or args.output is None:
+            parser.error('--restore-receipt requires --output and cannot be combined with --worker')
+        root = Path(__file__).resolve().parents[1]
+        encoded = restore_archived_receipt((root / 'docs/experiments/factor-selection.md').read_text(encoding='utf-8'))
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_bytes(encoded.encode('utf-8'))
+        return
     if args.worker:
         method, budget, seed = args.worker
         print(json.dumps(measure(method, int(budget), int(seed), args.repeats, args.batch)))
@@ -141,11 +177,7 @@ def main(argv=None):
               'memory_notes': 'tracemalloc: separate generation; RSS: whole worker high-water including imports and traced generation; not incremental selection RSS',
               'rows': rows}
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    # One JSON row per line keeps the checked-in raw experiment compact.
-    header = json.dumps({k: v for k, v in report.items() if k != 'rows'}, indent=2)
-    encoded = header[:-2] + ',\n  \"rows\": [\n'
-    encoded += ',\n'.join('    ' + json.dumps(row) for row in rows) + '\n  ]\n}\n'
-    args.output.write_text(encoded, encoding='utf-8')
+    args.output.write_text(report_text(report), encoding='utf-8')
 
 
 if __name__ == '__main__':

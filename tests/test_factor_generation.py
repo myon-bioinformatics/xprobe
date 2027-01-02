@@ -571,3 +571,26 @@ def test_factor_report_observes_coordinator_once(tmp_path, monkeypatch):
     assert 'python' not in report and 'platform' not in report
     assert {row['method'] for row in report['rows']} == {'seeded', 'greedy'}
     assert all('process_peak_rss_bytes' in row for row in report['rows'])
+
+
+
+def test_historical_factor_receipt_restores_exact_v1_without_measurement(tmp_path, monkeypatch):
+    from scripts import benchmark_factor_selection as benchmark
+
+    archived = ROOT / "docs/experiments/factor-selection.md"
+    source = archived.read_text(encoding="utf-8")
+    output = tmp_path / "factor-selection.json"
+    monkeypatch.setattr(benchmark, "measure", lambda *args: pytest.fail("historical restore measured"))
+    benchmark.main(["--restore-receipt", "--output", str(output)])
+    raw = output.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "1e53f6530c9c9556df08e6a5975ef8f05066eb44fdcd4ef7600dfc8223b4d013"
+    report = json.loads(raw)
+    assert report["schema"] == "xprobe.factor-selection-benchmark.v1"
+    assert len(report["rows"]) == 90
+    assert all(type(row["pair_coverage"]) is float for row in report["rows"])
+    assert benchmark.report_text(report).encode("utf-8") == raw
+    assert not archived.with_suffix(".json").exists()
+    with pytest.raises(ValueError):
+        benchmark.restore_archived_receipt(source.replace("source_sha256:", "bad_sha256:", 1))
+    with pytest.raises(ValueError):
+        benchmark.restore_archived_receipt(source + source)
