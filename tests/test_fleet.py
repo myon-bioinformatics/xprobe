@@ -417,3 +417,25 @@ def test_retired_runtime_lane_is_absorbed_by_primary_ci():
     assert step["if"] == "matrix.os == 'ubuntu-latest'"
     assert "continue-on-error" not in step
     assert "test" in doc["jobs"]["failure-identity"]["needs"]
+
+
+def test_historical_convention_discovery_receipt_is_frozen():
+    """Retain the exact historical native receipt; do not rerun the old measurement."""
+    import hashlib
+
+    assert not (ROOT / "docs/evidence/convention-discovery.json").exists()
+    doc = (ROOT / "docs/stdlib-discovery.md").read_text(encoding="utf-8")
+    marker = "## Historical native measurement receipt\n"
+    assert doc.count(marker) == 1
+    _, _, rest = doc.partition(marker)
+    _, opening, rest = rest.partition("\n~~~toon\n")
+    evidence, closing, _ = rest.partition("\n~~~\n")
+    assert opening and closing
+    assert hashlib.sha256(evidence.encode("utf-8")).hexdigest() == "69ac77364a57e2f64a3ec06ce8ee7a7f48db6d36cac79a90359972a1b2e36f85"
+    codec = load_vendored("xprobe_json_structure", "vendor/json_structure.py")
+    value = codec.parse_toon(evidence)
+    tokens = codec.parse_toon(evidence, preserve_numbers=True)
+    packed = lambda x: json.dumps(x, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    assert hashlib.sha256(packed(value)).hexdigest() == "7fccd616ac747a1777ad8c745e54af98c6efca245242a3371d7efba390efe8fc"
+    assert hashlib.sha256(packed(tokens)).hexdigest() == "ddb4f041f4e431b80018eaaa86c0641d8bc14506fd46cf3760026be67a7797de"
+    assert codec.dump_toon(value) == evidence + "\n"
